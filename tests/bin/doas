@@ -1,0 +1,37 @@
+#!/bin/ksh
+#
+# Copyright (c) 2026 p4rol
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+# Stands in for doas(1) in tests/test_vmtool.sh. It writes each command to
+# $STUB/log. It runs only those that change files, which are the test's own,
+# and vmctl, which is tests/bin/vmctl.
+# The command whose first two words are $FAIL fails; with "interrupt X",
+# the command whose second word is X gets vmtool a Ctrl-C.
+print -r -- "$*" >>"$STUB/log"
+[ "$1 ${2-}" != "${FAIL-}" ] || exit 1
+if [ "interrupt ${2-}" = "${FAIL-}" ]; then
+	# As the terminal does: to each process of the foreground group
+	kill -INT $(ps -o ppid= -p $PPID) $PPID
+	sleep 1
+	exit 130
+fi
+case $1 in
+cp | mkdir | mv | rm | sed | tee) exec "$@" ;;
+# The stand-ins of tests/tools, when that is in PATH
+dhcptool | netboot | unboundtool) exec "$@" ;;
+# Never the real vmctl
+vmctl) shift; exec "${0%/*}/vmctl" "$@" ;;
+esac
+exit 0

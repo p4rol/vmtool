@@ -1,0 +1,61 @@
+#!/bin/ksh
+#
+# Copyright (c) 2026 p4rol
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+# Stands in for vmctl(8) in tests/test_vmtool.sh. status: $STUB/status,
+# while $VMD is set. Without that file, vmd does not answer, as it does not
+# for an ordinary user. start and stop change the state of the VM in that
+# file. A VM of $STUB/installs, with lines "NAME DISK", installs at its
+# start: its disk is written (see du), and vmd stops it. The command whose
+# first two words are $FAIL fails, as in doas.
+[ "vmctl ${1-}" != "${FAIL-}" ] || exit 1
+case ${1-} in
+status)
+	if [ -n "${VMD-}" ] && [ -e "$STUB/status" ]; then
+		cat "$STUB/status"
+		# As vmctl does: status 1 if there are no VMs
+		[ "$(grep -c . "$STUB/status")" -gt 1 ]
+		exit
+	fi
+	print -u2 "vmctl: connect: /var/run/vmd.sock: Permission denied"
+	exit 1 ;;
+start | stop)
+	eval n=\${$#}
+	s=running
+	[ $1 = start ] || s=stopped
+	d=
+	[ $1 != start ] || [ ! -e "$STUB/installs" ] ||
+	    d=$(awk -v n="$n" '$1 == n { print $2 }' "$STUB/installs")
+	if [ -n "$d" ]; then
+		: >>"$d"
+		print -r -- "$n" >>"$STUB/written"
+		s=stopped
+	fi
+	if [ -e "$STUB/status" ]; then
+		awk -v n="$n" -v s=$s '
+			NR > 1 && $NF == n { $8 = s }
+			{ print }' "$STUB/status" >"$STUB/status.new"
+		mv "$STUB/status.new" "$STUB/status"
+	fi
+	print -u2 "vmctl: $1 $n: $s"
+	exit 0 ;;
+console)
+	print -u2 "Connected to /dev/ttyp1 (speed 115200)"
+	exit 0 ;;
+create | reload)
+	# The disk that create would make is not needed
+	exit 0 ;;
+esac
+exit 1

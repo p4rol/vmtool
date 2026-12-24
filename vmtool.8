@@ -1,0 +1,716 @@
+.\" Copyright (c) 2026 p4rol
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd December 24, 2026
+.Dt VMTOOL 8
+.Os
+.Sh NAME
+.Nm vmtool
+.Nd build, list, start, stop, change and remove the OpenBSD VMs of this machine
+.Sh SYNOPSIS
+.Nm vmtool
+.Nm vmtool
+.Cm create
+.Op Fl brTy
+.Op Fl a Ar address
+.Op Fl d Ar folder
+.Op Fl f Ar disk
+.Op Fl I | Fl i Ar iso
+.Op Fl k Ar keyfile
+.Op Fl m Ar ram
+.Op Fl N Ar net
+.Op Fl n Ar name
+.Op Fl P Ar hash
+.Op Fl p Ar cores
+.Op Fl s Ar size
+.Op Fl u Ar user
+.Nm vmtool
+.Cm list
+.Nm vmtool
+.Cm start
+.Op Fl cI
+.Ar name
+.Nm vmtool
+.Cm stop
+.Op Fl f
+.Ar name
+.Nm vmtool
+.Cm console
+.Ar name
+.Nm vmtool
+.Cm change
+.Op Fl bBrTy
+.Op Fl I Cm none
+.Op Fl i Ar iso
+.Op Fl m Ar ram
+.Op Fl N Ar net
+.Op Fl p Ar cores
+.Ar name
+.Nm vmtool
+.Cm remove
+.Op Fl krTy
+.Ar name
+.Nm vmtool
+.Cm adopt
+.Op Fl ry
+.Ar name
+.Nm vmtool
+.Fl h | Fl V
+.Sh DESCRIPTION
+.Nm
+builds, lists, starts, stops, changes and removes the VMs that run under
+.Xr vmd 8
+on this machine.
+The commands are:
+.Bl -tag -width "vmtool console"
+.It Nm vmtool
+Show the VMs, and the commands to use next.
+.It Nm vmtool Cm create
+Build a VM, and start the
+.Ox
+installer in it.
+.It Nm vmtool Cm list
+List the VMs.
+.It Nm vmtool Cm start , Cm stop , Cm console
+Start a VM, stop it, or open its console.
+.It Nm vmtool Cm change
+Change the cores, the RAM, the ISO image or the network of a VM, or whether
+it starts at boot.
+.It Nm vmtool Cm remove
+Stop a VM, take it out of
+.Pa /etc/vm.conf ,
+and delete its disk.
+.It Nm vmtool Cm adopt
+Give a VM of
+.Pa /etc/vm.conf
+an entry file, so that
+.Nm vmtool Cm remove
+can remove it.
+.El
+.Pp
+Each VM that
+.Nm
+builds has an entry file of its own,
+.Pa /etc/vmtool/NAME.conf ,
+which
+.Pa /etc/vm.conf
+includes.
+.Nm
+changes no other entry.
+.Pp
+The options come after the command.
+.Ss vmtool create
+.Nm vmtool Cm create
+asks for each value that no option gives, with a suggestion in brackets.
+Enter takes the suggestion.
+Then it shows all the values, and each can still be changed by its number.
+.Pp
+.Nm
+prints the commands that build the VM, and asks whether to run them.
+Enter runs nothing.
+The commands:
+.Bl -bullet
+.It
+turn on
+.Xr vmd 8 ,
+if it is off;
+.It
+make the disk;
+.It
+keep a copy of
+.Pa /etc/vm.conf ;
+.It
+add the switch
+.Dq lan
+to
+.Pa /etc/vm.conf ,
+for the first VM on the LAN;
+.It
+write the entry file, and include it in
+.Pa /etc/vm.conf ;
+.It
+check the file, and load it;
+.It
+give a VM on the LAN its address and its name in DNS, as
+.Sx The tools
+describes;
+.It
+start the VM, with its console in this terminal.
+.El
+.Pp
+If a command fails, or Ctrl-C stops it,
+.Nm
+runs no more of them.
+It then shows the commands that undo the build.
+.Pp
+The questions go to standard error, and the commands to standard output.
+If standard output is a file,
+.Nm
+does not offer to run the commands: the file is a script that does.
+.Pp
+Root's rights are needed only to run the commands, which use
+.Xr doas 1 .
+If only root can read
+.Pa /etc/vm.conf ,
+run
+.Nm
+as root.
+.Pp
+The options of
+.Cm create
+are:
+.Bl -tag -width Ds
+.It Fl a Ar address
+The fixed address of a VM on the LAN, or
+.Cm auto :
+the first free one.
+.It Fl b
+Start the VM when this machine boots.
+.It Fl d Ar folder
+The folder for the disk.
+The suggestion is the folder that most VMs in
+.Pa /etc/vm.conf
+use, or
+.Pa /home/vm
+if there are none.
+.It Fl f Ar disk
+The name of the disk.
+The suggestion is the name of the VM, with a number if that disk is in use.
+A name that ends in
+.Pa .img
+makes a raw disk, and any other a qcow2 file, which grows as the VM fills it.
+.It Fl h
+Show the commands and options.
+.It Fl I
+Install the VM with netboot, and not from an ISO image: see
+.Sx Installs with netboot .
+The network is then
+.Cm lan .
+.It Fl i Ar iso
+The ISO image to install from, an
+.Pa installNN.iso
+of
+.Ox .
+A folder stands for the newest one in it.
+The suggestion is the newest one in the folder that
+.Va VT_ISO_DIR
+names, in the current folder, or in the home folder.
+.It Fl k Ar keyfile
+With
+.Fl I :
+the SSH public key of the user.
+The suggestion is
+.Va VT_KEY ,
+or a key in
+.Pa ~/.ssh .
+.It Fl m Ar ram
+The RAM in GB, such as 2 or 0.5, or with a unit, such as 512M.
+.It Fl N Ar net
+The network:
+.Cm private ,
+the network that
+.Sx The network
+describes,
+.Cm lan ,
+the LAN that
+.Sx The LAN
+describes, or
+.Cm none .
+The suggestion is
+.Cm private .
+.It Fl n Ar name
+The name of the VM: a letter, then letters, digits and hyphens.
+.It Fl P Ar hash
+With
+.Fl I :
+a password hash
+.Pq Ql encrypt -b a ,
+or
+.Cm none :
+the key only.
+.It Fl p Ar cores
+The number of cores.
+.It Fl r
+Run the commands, without asking first.
+.It Fl s Ar size
+The size of the disk in GB.
+.It Fl T
+Do not run the tools: print their commands; also for
+.Cm change
+and
+.Cm remove .
+.It Fl u Ar user
+With
+.Fl I :
+the user on the VM.
+The suggestion is
+.Va VT_USER ,
+or the user who runs
+.Nm .
+.It Fl V
+Show the version.
+.It Fl y
+Take the suggestion for each value that no option gives, and ask nothing.
+.Fl n
+is then required.
+Without
+.Fl r ,
+.Nm
+only prints the commands.
+.El
+.Ss vmtool change
+.Nm vmtool Cm change
+shows the values of the VM, as
+.Cm create
+does before it builds one.
+Each can be changed by its number, or by its option.
+The size of the disk cannot change.
+.Pp
+.Nm
+keeps a copy of the entry file, writes it again with the new values, and
+loads it.
+Other lines stay as they are.
+.Nm
+stops a VM that runs first, and starts it again at the end.
+It does not change a network of another kind, such as another switch.
+.Pp
+The options of
+.Cm change
+are those of
+.Cm create ,
+and:
+.Bl -tag -width Ds
+.It Fl B
+Do not start the VM when this machine boots.
+.It Fl I Cm none
+Take the installer of netboot out of the entry, after the install.
+.It Fl i Cm none
+Take the ISO image out of the entry.
+.El
+.Ss vmtool remove
+.Nm vmtool Cm remove
+stops the VM if it runs.
+It keeps a copy of
+.Pa /etc/vm.conf ,
+and takes the include line out.
+It then checks the file, and loads it.
+The entry file stays, as
+.Pa NAME.conf.YYYY-MM-DD-HHMMSS.bak .
+Last, it deletes the disk.
+.Pp
+To delete the disk, you type the name of the VM.
+A disk that another VM also has stays.
+.Pp
+The options of
+.Cm remove
+are:
+.Bl -tag -width Ds
+.It Fl k
+Keep the disk.
+.It Fl r
+Run the commands, without asking first.
+.It Fl y
+Ask nothing.
+Without
+.Fl r ,
+.Nm
+only prints the commands.
+.El
+.Ss vmtool adopt
+.Nm vmtool Cm adopt
+moves the entry of a VM from
+.Pa /etc/vm.conf
+into an entry file.
+It puts an include line in the place of the entry.
+.Pp
+.Nm
+refuses an entry that does not start with its own line, such as
+.Ql vm \(dqweb01\(dq { ,
+and end with a line of
+.Ql } .
+.Cm adopt
+takes
+.Fl r
+and
+.Fl y
+as
+.Cm remove
+does.
+.Ss vmtool list
+.Nm vmtool Cm list
+shows each VM of
+.Pa /etc/vm.conf ,
+and each that only
+.Xr vmd 8
+knows.
+It shows the state, cores and RAM of each, whether it starts at boot, its
+disk, and its address.
+The address of a VM on the LAN comes from
+.Pa /etc/dhcpd.conf .
+A dash stands for a value that is not known, and a note says why.
+.Ss vmtool start, stop and console
+These commands run
+.Xr vmctl 8
+at once, with
+.Xr doas 1 ,
+and show its command line first.
+They work with each VM.
+.Pp
+.Nm vmtool Cm start
+starts the VM, and shows its address.
+It refuses a VM whose ISO image is not there.
+Without
+.Fl I ,
+it also refuses a VM that this start would install with netboot.
+If the install looks done, it offers to take the installer out first.
+.Nm vmtool Cm stop
+waits until the VM stops.
+.Nm vmtool Cm console
+opens the console of a VM that runs.
+To leave it, type
+.Ql ~\&.
+at the start of a line, or
+.Ql ~~\&.
+through
+.Xr ssh 1 .
+.Bl -tag -width Ds
+.It Fl c
+Then open the console.
+On a VM that runs, only open the console.
+.It Fl f
+Stop the VM at once, without a shutdown.
+.It Fl I
+Let netboot install the VM, which erases its disk.
+.El
+.Ss The installer
+A new disk is empty, so the console first says
+.Dq Boot failed: not a bootable disk .
+The VM then starts from the ISO image.
+.Pp
+The installer asks its questions on the console.
+Give
+.Cm cd0
+as the location of the sets: the ISO image has them all, so the install
+needs no internet.
+The installer says that it cannot find
+.Pa SHA256.sig
+there, and asks whether to continue without verification.
+Check the ISO image with
+.Xr signify 1
+when you download it.
+.Ss Installs with netboot
+If this machine serves
+.Ox
+with netboot, a VM on the LAN can install without questions.
+.Nm vmtool Cm create Fl I
+makes such a VM, adds it to netboot, and starts it.
+.Pp
+The entry then has the newest
+.Pa bsd.rd
+that netboot serves, and the line
+.Ql boot device net .
+Each start with these lines runs the installer, which can erase the disk
+again, so the VM does not start at boot yet.
+At the end, the installer says that it reboots, but
+.Xr vmd 8
+stops the VM.
+With the console open,
+.Nm
+then takes the lines out.
+Else use
+.Nm vmtool Cm change Fl I Cm none .
+.Nm
+then says that the VM does not netboot, and starts from its disk.
+Let this first boot finish before you stop the VM.
+.Ss The network
+Each VM has a private network of its own, which
+.Xr vmd 8
+runs.
+The VM gets the address 100.64.N.3, where N is its ID in
+.Ic vmctl status .
+.Nm vmtool Cm list
+shows it.
+The ID, and so the address, can change when vmd starts again.
+.Pp
+This machine can reach the VM.
+What the VM can reach depends on
+.Xr pf.conf 5 .
+If that file lacks the rules that let VMs reach the internet,
+.Nm
+prints them, written for this machine.
+They keep the VMs out of its other networks.
+The VMs can still reach this machine itself, such as its SSH server.
+An ordinary user cannot read the file, and always sees the rules.
+.Nm
+never changes
+.Pa /etc/pf.conf
+itself.
+.Pp
+A VM with the network
+.Cm none
+has no interface.
+Only its console reaches it.
+.Ss The LAN
+A VM with the network
+.Cm lan
+joins the LAN of this machine.
+It reaches the other machines on the LAN, and they reach it, as if it were on
+the cable.
+This needs a
+.Xr veb 4
+switch with two ports: the interface of the cable, and a
+.Xr vport 4 .
+The vport has the LAN address of this machine, and the interface of the cable
+has no address.
+.Nm
+does not make them.
+These files make them at boot, here for ixl0:
+.Bd -literal -offset indent
+# /etc/hostname.ixl0
+up
+# /etc/hostname.vport0
+inet 192.168.10.1 255.255.255.0 NONE
+up
+# /etc/hostname.veb0
+add ixl0
+add vport0
+up
+.Ed
+.Pp
+For the first VM on the LAN,
+.Nm
+adds the switch
+.Dq lan
+on the veb to
+.Pa /etc/vm.conf ,
+as a step.
+The switch lets no VM use the MAC address of another machine.
+.Pp
+The VM gets its address from
+.Xr dhcpd 8
+on this machine, by its MAC address.
+The rules of
+.Xr pf.conf 5
+for the LAN apply to the VM too, on the vport.
+.Ss The tools
+For a VM on the LAN,
+.Nm
+runs
+.Xr dhcptool 1 ,
+.Xr unboundtool 1
+and
+.Xr netboot 8
+as steps, if this machine has them.
+dhcptool gives the VM its fixed address in
+.Pa /etc/dhcpd.conf ,
+and unboundtool gives unbound the names of the hosts of that file.
+With
+.Fl I ,
+netboot does both, and the install.
+.Nm
+then restarts
+.Xr dhcpd 8
+and reloads unbound.
+.Pp
+.Nm
+refuses a name or an address that
+.Pa /etc/dhcpd.conf
+has already.
+.Nm vmtool Cm remove ,
+and
+.Nm vmtool Cm change Fl N
+off the LAN, take the host out again.
+Without a tool, or with
+.Fl T ,
+.Nm
+prints the commands instead.
+.Ss Settings
+.Pa /etc/vmtool.conf
+changes the suggestions.
+It has shell syntax:
+.Bl -tag -width VT_DISK_DIR
+.It Va VT_ISO_DIR
+Where to look for ISO images, with the folders in it.
+.It Va VT_DISK_DIR
+The folder for disks.
+.It Va VT_CORES
+The number of cores, 1 by default.
+.It Va VT_RAM
+The RAM,
+.Ql 1G
+by default.
+.It Va VT_USER , VT_KEY
+The user on a VM that netboot installs, and its SSH key.
+.It Va VT_DISK
+The size of the disk,
+.Ql 20G
+by default.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /etc/vm.conf
+the VMs of this machine
+.It Pa /etc/vmtool/NAME.conf
+the entry file of each VM that
+.Nm
+built or adopted
+.It Pa /etc/vmtool/NAME.conf.YYYY-MM-DD-HHMMSS.bak
+the entry file before a change, or of a removed VM
+.It Pa /etc/vm.conf.YYYY-MM-DD-HHMMSS.bak
+the file before each change;
+.Nm
+never deletes these
+.It Pa /etc/dhcpd.conf
+the addresses of the VMs on the LAN
+.It Pa /cache/netboot/serve/tftp/openbsd
+the
+.Ox
+versions that netboot serves
+.It Pa /etc/vmtool.conf
+the settings
+.It Pa /usr/local/share/examples/vmtool/vmtool.conf
+an example of the settings
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Nm
+exits 1 if a value is wrong, or if one of the commands fails.
+It exits 0 after the answer no.
+.Sh EXAMPLES
+Build a VM, answering the questions:
+.Bd -literal -offset indent
+$ vmtool create
+Name: web01
+ISO image [/home/iso/install80.iso]:
+Cores, 1 to 4 [1]: 2
+RAM in GB, 11 free [1]: 2
+Folder for the disk [/home/vm]:
+Name of the disk [web01.qcow2]:
+Size of the disk in GB, 108 free [20]:
+Start it when this machine boots? [no]:
+Network, private or none [private]:
+
+  1  Name         web01
+  2  ISO image    /home/iso/install80.iso (OpenBSD 8.0)
+  3  Cores        2
+  4  RAM          2 GB
+  5  Disk folder  /home/vm
+  6  Disk name    web01.qcow2
+  7  Disk size    20 GB
+  8  At boot      no
+  9  Network      private, behind this machine
+
+Enter to go on, or a number to change it:
+\&...
+Run these 5 steps now? [no]: yes
+.Ed
+.Pp
+Build one with no questions:
+.Bd -literal -offset indent
+$ vmtool create -y -r -n db01 -p 2 -m 4 -s 40
+.Ed
+.Pp
+Build one with no network:
+.Bd -literal -offset indent
+$ vmtool create -y -r -n vault -N none
+.Ed
+.Pp
+Build one on the LAN, with a fixed address:
+.Bd -literal -offset indent
+$ vmtool create -y -r -n web02 -N lan -a 192.168.10.30
+.Ed
+.Pp
+Install one with netboot, then start it from its disk:
+.Bd -literal -offset indent
+$ vmtool create -y -r -n web03 -I -u alice \e
+    -k ~/.ssh/id_ed25519.pub
+\&...
+$ vmtool start -c web03
+.Ed
+.Pp
+Save the commands as a script, then run it:
+.Bd -literal -offset indent
+$ vmtool create -y -n db01 > db01.sh
+$ ksh db01.sh
+.Ed
+.Pp
+List the VMs:
+.Bd -literal -offset indent
+$ vmtool list
+NAME   STATE     CORES  RAM     DISK    USED     BOOT  ADDRESS
+web01  running   2      2 GB    20 GB   2.5 GB   no    100.64.1.3
+db01   stopped   2      4 GB    40 GB   1.9 GB   yes   -
+.Ed
+.Pp
+Start a VM, then open its console:
+.Bd -literal -offset indent
+$ vmtool start db01
+doas vmctl start db01
+vmctl: started vm 2 successfully, tty /dev/ttyp1
+Its address: 100.64.2.3. This machine is 100.64.2.2 to it.
+To open its console: vmtool console db01
+$ vmtool console db01
+.Ed
+.Pp
+Remove a VM, and delete its disk:
+.Bd -literal -offset indent
+$ vmtool remove db01
+\&...
+Type db01 to remove it, and delete its disk: db01
+.Ed
+.Pp
+Give a VM 2 GB of RAM, and take its ISO image out after the install:
+.Bd -literal -offset indent
+$ vmtool change -y -r -m 2 -i none web01
+.Ed
+.Pp
+Give a VM an entry file, then remove it but keep its disk:
+.Bd -literal -offset indent
+$ vmtool adopt -y -r vm1
+$ vmtool remove -k vm1
+.Ed
+.Sh SEE ALSO
+.Xr dhcptool 1 ,
+.Xr doas 1 ,
+.Xr signify 1 ,
+.Xr unboundtool 1 ,
+.Xr veb 4 ,
+.Xr vmm 4 ,
+.Xr vport 4 ,
+.Xr dhcpd.conf 5 ,
+.Xr hostname.if 5 ,
+.Xr pf.conf 5 ,
+.Xr vm.conf 5 ,
+.Xr dhcpd 8 ,
+.Xr netboot 8 ,
+.Xr vmctl 8 ,
+.Xr vmd 8
+.Sh AUTHORS
+.An p4rol
+.Sh CAVEATS
+The VM keeps its ISO image in its entry.
+After the install, take it out with
+.Ic vmtool change -i none ,
+before you delete the ISO image.
+Without the file, the VM does not start.
+.Pp
+.Ic vmctl reload
+starts each VM that starts at boot and is stopped, also when you stopped it.
+Before the steps,
+.Nm
+says which VMs start then.
+.Pp
+The undo commands put back the copy of
+.Pa /etc/vm.conf .
+A change that someone else made to the file after the copy is then lost.

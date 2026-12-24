@@ -1,0 +1,2615 @@
+#!/bin/ksh
+#
+# Copyright (c) 2026 p4rol
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+# vmtool - build, list, start, stop, change and remove the OpenBSD VMs of
+# this OpenBSD machine
+#
+# vmtool create asks what the VM needs, prints the commands that build it
+# with vmctl(8) and vm.conf(5), and offers to run them. The questions go to
+# standard error and the commands to standard output, so that
+# "vmtool create > web01.sh" saves them as a script, and runs nothing.
+# Each VM that vmtool makes has its entry in a file of its own, which
+# vm.conf includes. vmtool remove takes it out again, and vmtool adopt moves
+# an entry of vm.conf into such a file. vmtool change writes the entry
+# again, with new values. vmtool list shows the VMs. vmtool start, stop
+# and console run vmctl(8) by name.
+#
+# The manual is vmtool(8). docs/development.md says how it works.
+
+VERSION=0.10.4
+
+# The tests name other files (tests/test_vmtool.sh)
+CONF=${VMTOOL_CONF:-/etc/vmtool.conf}
+VM_CONF=${VMTOOL_VM_CONF:-/etc/vm.conf}
+VMS_DIR=${VMTOOL_DIR:-/etc/vmtool}	# an entry for each VM that vmtool made
+PF_CONF=${VMTOOL_PF_CONF:-/etc/pf.conf}
+DHCPD_CONF=${VMTOOL_DHCPD_CONF:-/etc/dhcpd.conf}
+RESOLV_CONF=${VMTOOL_RESOLV_CONF:-/etc/resolv.conf}
+LOGIN_CONF=${VMTOOL_LOGIN_CONF:-/etc/login.conf}
+FIRMWARE=${VMTOOL_FIRMWARE:-/etc/firmware/vmm-bios}
+DMESG=${VMTOOL_DMESG:-/var/run/dmesg.boot}
+# netboot(8) keeps a folder here for each OpenBSD version that it serves
+NETBOOT=${VMTOOL_NETBOOT:-/cache/netboot/serve/tftp/openbsd}
+# The tools that vmtool runs for a VM on the LAN, and the unbound.conf that
+# unboundtool changes (empty: its own default)
+NETBOOT_CMD=${VMTOOL_NETBOOT_CMD:-netboot}
+DHCPTOOL=${VMTOOL_DHCPTOOL:-dhcptool}
+UNBOUNDTOOL=${VMTOOL_UNBOUNDTOOL:-unboundtool}
+UNBOUND_CONF=${VMTOOL_UNBOUND_CONF:-}
+
+VM_NET=100.64.0.0/10		# the addresses that vmd gives to VMs
+
+usage() {
+	print "usage: vmtool"
+	print "       vmtool create [-brTy] [-a address] [-d folder]"
+	print "                     [-f disk] [-I | -i iso] [-k keyfile]"
+	print "                     [-m ram] [-N net] [-n name] [-P hash]"
+	print "                     [-p cores] [-s size] [-u user]"
+	print "       vmtool list"
+	print "       vmtool start [-cI] name"
+	print "       vmtool stop [-f] name"
+	print "       vmtool console name"
+	print "       vmtool change [-bBrTy] [-I none] [-i iso] [-m ram]"
+	print "                     [-N net] [-p cores] name"
+	print "       vmtool remove [-krTy] name"
+	print "       vmtool adopt [-ry] name"
+	print "       vmtool -h | -V"
+}
+
+help() {
+	usage
+	print "
+Build, list, start, stop, change and remove the OpenBSD VMs of this
+machine.
+
+  vmtool          show the VMs, and the commands to use next
+  vmtool create   build a VM: vmtool asks for each value that no option
+                  gives, prints the commands, and offers to run them
+  vmtool list     list the VMs
+  vmtool start    start a VM, and show its address
+  vmtool stop     stop a VM, and wait until it stops
+  vmtool console  open the console of a VM that runs
+  vmtool change   change the cores, the RAM, the ISO image, the network, or
+                  whether the VM starts at boot
+  vmtool remove   stop a VM, take it out of vm.conf, and delete its disk
+  vmtool adopt    give a VM of vm.conf a file of its own, so that vmtool
+                  can remove it
+
+start, stop and console run vmctl at once, and show its command first:
+  -c         open the console after the start (start only)
+  -I         let netboot install the VM, which erases its disk (start
+             only)
+  -f         stop the VM at once, without a shutdown (stop only)
+
+The options of create:
+  -a address the fixed address of a VM on the LAN, or auto (the first free
+             one)
+  -b         start the VM when this machine boots
+  -d folder  the folder for the disk
+  -f disk    the name of the disk, such as web01.qcow2
+  -I         install the VM with netboot, over the LAN, and not from an
+             ISO image
+  -i iso     the installNN.iso, or a folder that has one
+  -k keyfile with -I: the SSH key of that user
+  -m ram     the RAM in GB, or such as 512M
+  -N net     private for the network behind this machine, lan for its
+             LAN, or none
+  -n name    the name of the VM
+  -P hash    with -I: a password hash (encrypt -b a), or none (the default)
+  -p cores   the number of cores
+  -r         run the commands, without asking first
+  -s size    the size of the disk in GB
+  -u user    with -I: the user on the VM
+  -y         take the default answers, and ask nothing
+
+The options of change, as those of create:
+  -b         start the VM when this machine boots
+  -B         do not start the VM when this machine boots
+  -I none    after an install with netboot: start from the disk
+  -i iso     the installNN.iso, or none for no ISO image
+  -m ram     the RAM
+  -N net     private, lan or none
+  -p cores   the number of cores
+
+The options of create, change, remove and adopt:
+  -k         keep the disk (remove only)
+  -r         run the commands, without asking first
+  -T         do not run netboot, dhcptool and unboundtool: only print
+             their commands (not adopt)
+  -y         ask nothing: without -r, only print the commands
+
+  -h         show this help
+  -V         show the version
+
+With -y and without -r, vmtool only prints the commands."
+}
+
+die() {
+	print -ru2 -- "vmtool: $*"
+	exit 1
+}
+
+say() {
+	print -ru2 -- "$*"
+}
+
+# ---- Sizes: kept in MB
+
+# to_mb SIZE: 2, 0.5, 2G or 512M, as MB in $mb. A bare number is GB.
+to_mb() {
+	typeset n=$1 unit=1024
+	case $n in
+	*[gG]) n=${n%?} ;;
+	*[mM]) n=${n%?} unit=1 ;;
+	esac
+	case $n in
+	'' | . | *[!0-9.]* | *.*.* | ????????*) return 1 ;;
+	esac
+	mb=$(print -r -- "$n $unit" | awk '{ printf "%d", $1 * $2 + 0.5 }')
+}
+
+# MB as vm.conf and the options take it (2G, 512M), as people read it
+# (2 GB, 512 MB), and as a number of GB (2, 0.5)
+size_conf() {
+	[ $(($1 % 1024)) = 0 ] && print $(($1 / 1024))G || print $1M
+}
+
+size_text() {
+	[ $(($1 % 1024)) = 0 ] && print $(($1 / 1024)) GB || print $1 MB
+}
+
+size_gb() {
+	print $1 | awk '{ printf "%.5g", $1 / 1024 }'
+}
+
+# ---- What vm.conf has already
+
+# conf_text [FILE]: the file, vm.conf if none, with each file that it
+# includes in the place of the include line
+conf_text() {
+	[ -r "${1:-$VM_CONF}" ] || return 0
+	awk '
+	function emit(f, depth,    l, w, inc) {
+		while ((getline l < f) > 0) {
+			split(l, w)
+			if (w[1] != "include" || depth >= 5) {
+				print l
+				continue
+			}
+			inc = l
+			sub(/#.*/, "", inc)
+			sub(/^[ \t]*include[ \t]*/, "", inc)
+			gsub(/"|[ \t]+$/, "", inc)
+			emit(inc, depth + 1)
+		}
+		close(f)
+	}
+	BEGIN { emit(ARGV[1], 0) }' "${1:-$VM_CONF}"
+}
+
+# conf_values KEY [FILE]: the word after each KEY in vm.conf, or in FILE,
+# one on a line
+conf_values() {
+	conf_text "${2-}" | sed 's/#.*//' | tr '{}' '\n\n' |
+	    awk -v key="$1" '{
+		for (i = 1; i < NF; i++)
+			if ($i == key) {
+				v = $(i + 1)
+				gsub(/"/, "", v)
+				print v
+			}
+	}'
+}
+
+# vm_known NAME: does vm.conf have a VM of this name?
+vm_known() {
+	{ conf_values vm; conf_values instance; } | grep -Fqx -- "$1"
+}
+
+# disk_used FILE: is it there, or does a VM in vm.conf have it?
+disk_used() {
+	[ -e "$1" ] || conf_values disk | grep -Fqx -- "$1"
+}
+
+# ---- Asking
+
+# ask QUESTION DEFAULT CHECK [VALUE]: the answer is in $answer. CHECK is a
+# function that says in $why what is wrong, and may tidy $answer. With a
+# VALUE from an option, or with -y, ask asks nothing, and a wrong value ends
+# vmtool.
+ask() {
+	typeset q=$1 def=$2 check=$3 given=$4
+	if [ -n "$given" ] || [ -n "$yes" ]; then
+		[ -n "$given$def" ] ||
+		    die "${q%%[,?]*}: -y needs an option for this one"
+		answer=${given:-$def}
+		$check || die "${q%%[,?]*}: $why"
+		return 0
+	fi
+	while :; do
+		print -nru2 -- "$q${def:+ [$def]}: "
+		read -r answer || {
+			say
+			die "no answer, so nothing was made"
+		}
+		[ -n "$answer" ] || answer=$def
+		$check && return 0
+		say "  $why"
+	done
+}
+
+is_yesno() {
+	why="type yes or no"
+	case $answer in
+	y | yes) answer=yes ;;
+	n | no) answer=no ;;
+	*) return 1 ;;
+	esac
+}
+
+is_name() {
+	why="use a letter, then letters, digits and -, at most 32 characters"
+	case $answer in
+	[a-z]*) ;;
+	*) return 1 ;;
+	esac
+	case $answer in
+	*[!a-z0-9-]* | *-) return 1 ;;
+	esac
+	[ ${#answer} -le 32 ] || return 1
+	why="$VM_CONF has a VM with this name already"
+	! vm_known "$answer" || return 1
+	why="$VMS_DIR/$answer.conf is there already"
+	[ ! -e "$VMS_DIR/$answer.conf" ]
+}
+
+# owned NAME: is the entry of NAME in a file of vmtool's, which vm.conf
+# includes?
+owned() {
+	typeset f=$VMS_DIR/$1.conf
+	[ -r "$f" ] && grep -Fqx "include \"$f\"" "$VM_CONF" 2>/dev/null &&
+	    conf_values vm "$f" | grep -Fqx -- "$1"
+}
+
+# inline_block NAME: the entry of NAME in vm.conf itself, as vmbuild 0.1.0
+# and vmtool 0.2.0 to 0.3.1 wrote it. It fails for an entry that sed cannot
+# replace as a whole: one that does not start with its own line, or whose
+# braces close on a line of "}" before its end.
+inline_block() {
+	case $1 in
+	[a-z]*([a-z0-9-])) ;;
+	*) return 1 ;;
+	esac
+	[ -r "$VM_CONF" ] || return 1
+	awk -v n="$1" '
+	$0 == "vm \"" n "\" {" { on = 1 }
+	on {
+		line = $0
+		sub(/#.*/, "", line)
+		depth += gsub(/\{/, "{", line) - gsub(/\}/, "}", line)
+		text = text $0 "\n"
+		if ($0 == "END" || ($0 == "}" && depth > 0) || depth < 0)
+			bad = 1
+		if (depth == 0) {
+			if ($0 != "}")
+				bad = 1
+			found = 1
+			exit
+		}
+	}
+	END {
+		if (!found || bad)
+			exit 1
+		printf "%s", text
+	}' "$VM_CONF"
+}
+
+is_cores() {
+	why="use a number from 1 to $ncpu"
+	case $answer in
+	'' | 0* | *[!0-9]* | ????*) return 1 ;;
+	esac
+	[ "$answer" -le "$ncpu" ]
+}
+
+is_ram() {
+	why="use a number of GB, such as 2 or 0.5"
+	to_mb "$answer" || return 1
+	why="use 0.25 GB or more"
+	[ $mb -ge 256 ] || return 1
+	why="a VM here can have at most $(size_text $maxram)"
+	[ $mb -le $maxram ]
+}
+
+is_disk() {
+	why="use a number of GB, such as 20"
+	to_mb "$answer" || return 1
+	why="use 1 GB or more"
+	[ $mb -ge 1024 ]
+}
+
+# is_path PATH: a full path, with no character that the shell, vm.conf or
+# sed reads in a way of its own. The steps rely on that.
+is_path() {
+	case $1 in
+	*[!A-Za-z0-9._/+-]*) return 1 ;;
+	/?*) return 0 ;;
+	esac
+	return 1
+}
+
+# ---- What to install: OpenBSD, from its installNN.iso
+
+# iso_version FILE: 8.0 for install80.iso, 10.0 for install100.iso
+iso_version() {
+	typeset v=${1##*/install}
+	v=${v%.iso}
+	print ${v%?}.${v#${v%?}}
+}
+
+is_install_iso() {
+	case ${1##*/} in
+	install[0-9][0-9].iso | install[0-9][0-9][0-9].iso) is_path "$1" ;;
+	*) return 1 ;;
+	esac
+}
+
+# newest_iso FOLDER [DEPTH]: the installNN.iso of the newest OpenBSD there
+newest_iso() {
+	typeset f n
+	find "$1" ${2:+-maxdepth $2} -type f -name 'install*.iso' \
+	    2>/dev/null |
+	while read -r f; do
+		is_install_iso "$f" || continue
+		n=${f##*/install}
+		print -r -- "${n%.iso} $f"
+	done | sort -k1,1rn -k2 | sed -n '1s/^[0-9]* //p'
+}
+
+# The ISO image to suggest: in VT_ISO_DIR, else in this folder, else in $HOME
+suggest_iso() {
+	typeset f=
+	[ -z "$VT_ISO_DIR" ] || f=$(newest_iso "$VT_ISO_DIR")
+	[ -n "$f" ] || f=$(newest_iso "$PWD" 1)
+	[ -n "$f" ] || f=$(newest_iso "$HOME" 1)
+	print -r -- "$f"
+}
+
+# A full path, a folder (its newest), or a name in the default's folder
+is_iso() {
+	typeset f
+	case $answer in
+	\~/*) answer=$HOME/${answer#\~/} ;;
+	esac
+	why="type the path of an installNN.iso, or of a folder that has one"
+	[ -n "$answer" ] || return 1
+	if [ -d "$answer" ]; then
+		f=$(newest_iso "$(cd "$answer" && pwd)")
+		why="there is no installNN.iso in $answer"
+		[ -n "$f" ] || return 1
+		answer=$f
+		[ -n "$yes$opt_iso" ] || say "  $answer"
+		return 0
+	fi
+	case $answer in
+	/*) ;;
+	*)	f=${sug_iso%/*}/$answer
+		[ -f "$f" ] || f=$PWD/$answer
+		answer=$f ;;
+	esac
+	why="not the name of an OpenBSD installNN.iso: ${answer##*/}"
+	is_install_iso "$answer" || return 1
+	why="there is no file $answer"
+	[ -f "$answer" ]
+}
+
+# ---- Or the install with netboot(8): the VM starts the bsd.rd that netboot
+# serves, with "boot device net", as if it had come from the network. The
+# installer then gets its answers from netboot.
+
+# newest_rd: the bsd.rd of the newest OpenBSD that netboot serves here
+newest_rd() {
+	typeset f v
+	for f in "$NETBOOT"/[0-9]*.[0-9]/bsd.rd; do
+		[ -f "$f" ] && is_path "$f" || continue
+		v=${f%/bsd.rd}
+		print -r -- "${v##*/} $f"
+	done | sort -t . -k1,1n -k2,2n | sed -n '$s/^[^ ]* //p'
+}
+
+# rd_version FILE: 8.0 for .../8.0/bsd.rd
+rd_version() {
+	typeset v=${1%/*}
+	print -r -- "${v##*/}"
+}
+
+# netboot_add NAME MAC FILE [ADDRESS]: the command that tells netboot of
+# the VM, with the user, key and password of create if there are any
+netboot_add() {
+	typeset o=
+	[ "${4:-auto}" = auto ] || o=" -a $4"
+	[ -z "${nb_user-}" ] || o="$o -u $nb_user"
+	[ -z "${nb_key-}" ] || o="$o -k $nb_key"
+	[ "${nb_pass:-none}" = none ] || o="$o -p '$nb_pass'"
+	print -r -- "doas $NETBOOT_CMD add -n $1 -m $2 -o openbsd" \
+	    "-v $(rd_version "$3")$o -A yes"
+}
+
+# ---- The tools of this machine (0.10.0): netboot, dhcptool and
+# unboundtool give a VM on the LAN its address and its name in DNS. vmtool
+# runs them as steps, with < /dev/null, so that they ask nothing, and runs
+# dhcpd -n, the restart of dhcpd and the reload of unbound itself, as
+# netboot does. -T, or a tool that is not there: vmtool prints the command.
+
+# has_tool COMMAND: may vmtool run it?
+has_tool() {
+	[ -z "$no_tools" ] && command -v "$1" >/dev/null 2>&1
+}
+
+# Is there DNS to give the name to?
+has_dns() {
+	has_tool "$UNBOUNDTOOL" && rcctl check unbound >/dev/null 2>&1
+}
+
+# The options for other files than the tools' own, as the tests have
+tool_files() {
+	dhcp_f= unbound_f=
+	[ "$DHCPD_CONF" = /etc/dhcpd.conf ] || dhcp_f=" -f $DHCPD_CONF"
+	[ -z "$UNBOUND_CONF" ] || unbound_f=" -f $UNBOUND_CONF"
+}
+
+# The hosts of dhcpd.conf, one "NAME MAC ADDRESS FILE" on a line, with
+# "-" for a value that a host lacks. FILE is the boot file of a host that
+# netboot made.
+dhcp_hosts() {
+	[ -r "$DHCPD_CONF" ] || return 0
+	sed 's/#.*//' "$DHCPD_CONF" | awk '
+	function unq(s) { gsub(/"/, "", s); return s }
+	{
+		gsub(/[{};]/, " & ")
+		for (i = 1; i <= NF; i++)
+			tok[++n] = $i
+	}
+	END {
+		for (i = 1; i <= n; i++) {
+			t = tok[i]
+			if (t == "{") {
+				depth++
+				if (next_host != "") {
+					host = next_host; at = depth
+					next_host = ""; m = a = f = "-"
+				}
+			} else if (t == "}") {
+				if (host != "" && depth == at) {
+					print host, m, a, f
+					host = ""
+				}
+				depth--
+			} else if (t == "host" && i < n)
+				next_host = unq(tok[++i])
+			else if (host == "" || i == n)
+				continue
+			else if (t == "hardware" && tok[i + 1] == "ethernet" &&
+			    i + 2 <= n) {
+				m = tolower(tok[i + 2])
+				i += 2
+			} else if (t == "fixed-address")
+				a = tok[++i]
+			else if (t == "filename")
+				f = unq(tok[++i])
+		}
+	}'
+}
+
+# The commands that load the new dhcpd.conf, and give unbound the names of
+# its hosts
+dhcpd_cmds() {
+	print -r -- "${d}dhcpd -n -c $DHCPD_CONF
+${d}rcctl restart dhcpd"
+}
+
+dns_cmds() {
+	has_dns || return 0
+	print -r -- "f=\$(mktemp /tmp/vmtool-hosts.XXXXXXXXXX)
+$DHCPTOOL export$dhcp_f hosts > \$f || { rm -f \$f; exit 1; }
+${d}$UNBOUNDTOOL import -y$unbound_f \$f < /dev/null ||
+    { rm -f \$f; exit 1; }
+rm \$f
+${d}rcctl reload unbound"
+}
+
+# The same, as undo lines
+dns_undo() {
+	has_dns || return 0
+	print -r -- "
+  $DHCPTOOL export$dhcp_f hosts | ${d}$UNBOUNDTOOL import -y$unbound_f
+  ${d}rcctl reload unbound"
+}
+
+# dhcp_add_step NAME MAC ADDRESS: the step that gives a VM on the LAN its
+# fixed address and its name in DNS
+dhcp_add_step() {
+	typeset i= dns=
+	[ "${3:-auto}" = auto ] || i=" -i $3"
+	! has_dns || dns=", and its name in DNS"
+	tool_files
+	step "Give $1 a fixed address in $DHCPD_CONF$dns" \
+"${d}$DHCPTOOL add -y$dhcp_f -n $1 -m $2$i < /dev/null
+$(dhcpd_cmds)${dns:+
+$(dns_cmds)}" "  ${d}$DHCPTOOL remove -y$dhcp_f $2 < /dev/null
+  ${d}rcctl restart dhcpd$(dns_undo)"
+}
+
+# netboot_step NAME MAC FILE ADDRESS: the step that adds the VM to netboot,
+# which gives it its address, its name in DNS and its install
+netboot_step() {
+	typeset p=$nb_pass
+	[ "$p" = none ] || p="'$p'"
+	step "Add $1 to netboot: its address, its name in DNS, its install" \
+"${d}$NETBOOT_CMD add -y -n $1 -m $2 -o openbsd -v $(rd_version "$3") \\
+    -a ${4:-auto} -u $nb_user -k $nb_key -p $p -A yes < /dev/null" \
+	    "  ${d}$NETBOOT_CMD remove -r -y $1 < /dev/null"
+}
+
+# host_remove_step MAC: the step that takes the host of MAC out of
+# dhcpd.conf and DNS, or out of netboot too if netboot made it. Without a
+# tool that may do it, $host_note says what to run.
+host_remove_step() {
+	typeset hn m a bf dns=
+	host_note=
+	set -- $(dhcp_hosts | awk -v mac="$1" '$2 == tolower(mac) {
+		print; exit }')
+	[ $# = 4 ] || return 0
+	hn=$1 m=$2 a=$3 bf=$4
+	! has_dns || dns=" and DNS"
+	tool_files
+	if [ "$bf" != - ]; then
+		if has_tool "$NETBOOT_CMD"; then
+			step "Take $hn out of netboot, $DHCPD_CONF$dns" \
+			    "${d}$NETBOOT_CMD remove -r -y $hn < /dev/null" \
+			    "  ${d}$NETBOOT_CMD add -n $hn -m $m -a $a"
+		else
+			host_note="# $hn stays in netboot and $DHCPD_CONF. To
+# remove it: doas $NETBOOT_CMD remove -r $hn"
+		fi
+	elif has_tool "$DHCPTOOL"; then
+		step "Take $hn out of $DHCPD_CONF$dns" \
+"${d}$DHCPTOOL remove -y$dhcp_f $m < /dev/null
+$(dhcpd_cmds)${dns:+
+$(dns_cmds)}" "  ${d}$DHCPTOOL add -y$dhcp_f -n $hn -m $m -i $a < /dev/null
+  ${d}rcctl restart dhcpd$(dns_undo)"
+	else
+		host_note="# $hn stays in $DHCPD_CONF. To remove it:
+#   doas $DHCPTOOL remove $hn"
+	fi
+}
+
+# Will create add the VM to dhcpd.conf, or to netboot?
+adds_host() {
+	[ "$net" = lan ] || return 1
+	if [ -n "$netinst" ]; then
+		has_tool "$NETBOOT_CMD"
+	else
+		has_tool "$DHCPTOOL"
+	fi
+}
+
+# hosts_free: the name and the address are not in dhcpd.conf already;
+# else $why says so
+hosts_free() {
+	typeset h
+	adds_host || return 0
+	h=$(dhcp_hosts | awk -v n="$name" '$1 == n { print; exit }')
+	why="$DHCPD_CONF has a host $name already. Give the VM another name,"
+	why="$why or remove the host: doas $DHCPTOOL remove $name"
+	[ -z "$h" ] || return 1
+	[ "$addr" = auto ] || is_addr_free "$addr"
+}
+
+# is_addr_free ADDRESS: no host of dhcpd.conf has it; else $why says so
+is_addr_free() {
+	typeset h
+	h=$(dhcp_hosts | awk -v a="$1" '$3 == a { print $1; exit }')
+	why="$DHCPD_CONF gives $1 to $h already"
+	[ -z "$h" ]
+}
+
+is_addr() {
+	typeset IFS=. n
+	[ "$answer" != auto ] || return 0
+	why="type an IPv4 address, such as 192.168.10.30, or auto"
+	case $answer in
+	*[!0-9.]* | .* | *. | *..*) return 1 ;;
+	esac
+	set -- $answer
+	[ $# = 4 ] || return 1
+	for n; do
+		[ ${#n} -le 3 ] && [ "$n" -le 255 ] || return 1
+	done
+	why="$answer is this machine itself"
+	[ "$answer" != "$lan_addr" ] || return 1
+	is_addr_free "$answer"
+}
+
+is_user() {
+	why="use a letter, then letters, digits, _ and -, at most 31"
+	why="$why characters, and not root"
+	case $answer in
+	root | [!a-z_]* | *[!a-z0-9_-]*) return 1 ;;
+	esac
+	[ ${#answer} -le 31 ]
+}
+
+is_key() {
+	typeset w
+	case $answer in
+	\~/*) answer=$HOME/${answer#\~/} ;;
+	esac
+	why="type the full path of an SSH public key, such as"
+	why="$why ~/.ssh/id_ed25519.pub"
+	is_path "$answer" || return 1
+	why="cannot read $answer"
+	[ -f "$answer" ] && [ -r "$answer" ] || return 1
+	read -r w _ < "$answer"
+	why="$answer is not an SSH public key"
+	case $w in
+	ssh-* | ecdsa-* | sk-*) return 0 ;;
+	esac
+	return 1
+}
+
+is_hash() {
+	why="use a bcrypt hash from encrypt -b a, or none"
+	[ "$answer" = none ] && return 0
+	case $answer in
+	\$2[aby]\$[0-9][0-9]\$*) ;;
+	*) return 1 ;;
+	esac
+	case $answer in
+	*[!./A-Za-z0-9\$]*) return 1 ;;
+	esac
+	[ ${#answer} = 60 ]
+}
+
+# The user on the VM that create suggests: VT_USER, else the user who runs
+# vmtool, but not root
+suggest_user() {
+	typeset u=${VT_USER:-${DOAS_USER:-${USER:-}}}
+	[ "$u" = root ] || print -r -- "$u"
+}
+
+# The SSH key that create suggests: VT_KEY, else a public key of the user
+# who runs vmtool: first one whose private key is next to it
+suggest_key() {
+	typeset h=$HOME f k=
+	[ -z "$VT_KEY" ] || { print -r -- "$VT_KEY"; return; }
+	[ -z "${DOAS_USER:-}" ] || h=$(awk -F : -v u="$DOAS_USER" \
+	    '$1 == u { print $6; exit }' /etc/passwd)
+	for f in id_ed25519 id_ecdsa id_rsa; do
+		[ -r "$h/.ssh/$f.pub" ] || continue
+		if [ -e "$h/.ssh/$f" ]; then
+			print -r -- "$h/.ssh/$f.pub"
+			return
+		fi
+		: ${k:=$h/.ssh/$f.pub}
+	done
+	[ -z "$k" ] || print -r -- "$k"
+}
+
+# no_private: true if the key of -I is a .pub file without its private key
+# next to it, so that no one can log in from this machine
+no_private() {
+	case $nb_key in
+	*.pub) [ ! -e "${nb_key%.pub}" ] ;;
+	*) return 1 ;;
+	esac
+}
+
+# ---- Where the disk goes
+
+# The folder to suggest: that of the settings, else the one that most VMs use
+suggest_dir() {
+	typeset d=$VT_DISK_DIR
+	[ -n "$d" ] || d=$(conf_values disk | sed -n 's,^\(/.*\)/[^/]*$,\1,p' |
+	    sort | uniq -c | sort -rn | awk 'NR == 1 { print $2 }')
+	print -r -- "${d:-/home/vm}"
+}
+
+# free_in FOLDER: the MB free there, or where it will be made
+free_in() {
+	typeset d=$1
+	while [ ! -d "$d" ]; do
+		d=$(dirname "$d")
+	done
+	df -Pk "$d" | awk 'END { print int($4 / 1024) }'
+}
+
+is_dir() {
+	case $answer in
+	\~/*) answer=$HOME/${answer#\~/} ;;
+	esac
+	why="use a full path of letters, digits, and . _ + - /"
+	answer=${answer%/}
+	is_path "$answer" || return 1
+	why="$answer is there, and is not a folder"
+	[ -d "$answer" ] || [ ! -e "$answer" ]
+}
+
+# The disk's name to suggest: the VM's, with a number if that is in use
+suggest_file() {
+	typeset n=1 f=$name.qcow2
+	while disk_used "$dir/$f"; do
+		n=$((n + 1))
+		f=$name-$n.qcow2
+	done
+	print -r -- "$f"
+}
+
+is_file() {
+	why="use letters, digits, and . _ + -"
+	case $answer in
+	'' | [!A-Za-z0-9]* | *[!A-Za-z0-9._+-]*) return 1 ;;
+	*.qcow2 | *.img) ;;
+	*) answer=$answer.qcow2 ;;
+	esac
+	why="$dir/$answer is in use already"
+	! disk_used "$dir/$answer"
+}
+
+# ---- The questions. Each takes its option once; from the review screen it
+# asks again, with the present answer as the default.
+
+q_name() {
+	ask "Name" "$name" is_name "$opt_name"
+	name=$answer opt_name=
+	[ -z "$reviewing" ] || check_file
+}
+
+q_iso() {
+	typeset v
+	if [ -n "$netinst" ]; then
+		say "  With -I, netboot installs $what: there is no ISO image."
+		return 0
+	fi
+	if [ -z "$sug_iso$opt_iso" ]; then
+		v=$(uname -r)
+		v=$v/$(uname -m)/install${v%.*}${v#*.}.iso
+		say "No installNN.iso found. To download one:"
+		say "  ftp https://cdn.openbsd.org/pub/OpenBSD/$v"
+	fi
+	ask "ISO image" "${iso:-$sug_iso}" is_iso "$opt_iso"
+	iso=$answer opt_iso=
+	what="OpenBSD $(iso_version "$iso")"
+}
+
+q_cores() {
+	ask "Cores, 1 to $ncpu" "$cores" is_cores "$opt_cores"
+	cores=$answer opt_cores=
+}
+
+q_ram() {
+	ask "RAM in GB, $((freeram / 1024)) free" "$(size_gb $ram)" is_ram \
+	    "$opt_ram"
+	ram=$mb opt_ram=
+}
+
+q_dir() {
+	ask "Folder for the disk" "$dir" is_dir "$opt_dir"
+	dir=$answer opt_dir=
+	freedisk=$(free_in "$dir")
+	[ -z "$reviewing" ] || check_file
+}
+
+q_file() {
+	ask "Name of the disk" "${file:-$(suggest_file)}" is_file "$opt_file"
+	file=$answer opt_file=
+	[ "$file" = "$(suggest_file)" ] && auto_file=1 || auto_file=
+}
+
+q_disk() {
+	ask "Size of the disk in GB, $((freedisk / 1024)) free" \
+	    "$(size_gb $disk)" is_disk "$opt_disk"
+	disk=$mb opt_disk=
+}
+
+q_addr() {
+	ask "Fixed address, or auto" "$addr" is_addr "$opt_addr"
+	addr=$answer opt_addr=
+}
+
+q_user() {
+	ask "User on the VM" "${nb_user:-$(suggest_user)}" is_user "$opt_user"
+	nb_user=$answer opt_user=
+}
+
+q_key() {
+	ask "SSH key of $nb_user" "${nb_key:-$(suggest_key)}" is_key \
+	    "$opt_key"
+	nb_key=$answer opt_key=
+}
+
+q_boot() {
+	ask "Start it when this machine boots?" "${boot:-no}" is_yesno \
+	    "$opt_boot"
+	boot=$answer opt_boot=
+}
+
+q_net() {
+	typeset q="Network, private or none"
+	[ -n "$lan_err" ] || q="Network, private, lan or none"
+	ask "$q" "${net:-private}" is_net "$opt_net"
+	net=$answer opt_net=
+}
+
+is_net() {
+	why="type private, lan or none"
+	[ -z "$lan_err" ] || why="type private or none"
+	case $answer in
+	p | private) answer=private ;;
+	n | none) answer=none ;;
+	l | lan)
+		answer=lan
+		why=$lan_err
+		[ -z "$lan_err" ]
+		return ;;
+	*) return 1 ;;
+	esac
+	why="netboot installs a VM on the LAN only"
+	[ -z "$netinst" ]
+}
+
+# After a new VM name or folder: a suggested disk name follows, and a name of
+# your own has to be free there
+check_file() {
+	if [ -n "$auto_file" ]; then
+		file=$(suggest_file)
+	elif disk_used "$dir/$file"; then
+		say "  $dir/$file is in use already"
+		file=
+		q_file
+	fi
+}
+
+# ---- The network: vmd's private one. vmd gives each VM an address and the
+# way out; pf.conf decides how far it gets.
+
+# Does pf.conf let the VMs out? 0 yes, 1 no, 2 not known (only root reads it)
+pf_ready() {
+	typeset rules
+	[ -r "$PF_CONF" ] || return 2
+	rules=$(sed 's/#.*//' "$PF_CONF")
+	print -r -- "$rules" | grep -qE '100\.64\..*nat-to' &&
+	    print -r -- "$rules" | grep -qE '^[[:space:]]*pass.* on tap'
+}
+
+# The other networks of this machine, one "INTERFACE ADDRESS" on a line: not
+# the way out (egress), nor the VMs' own
+lans() {
+	ifconfig | awk '
+	    /^[a-z]/ {
+		i = $1; sub(/:.*/, "", i); name[++n] = i
+		# The VMs cannot reach another routing domain
+		if (/ rdomain [0-9]/)
+			out[i] = 1
+	    }
+	    $1 == "inet" && !(i in ip) { ip[i] = $2 }
+	    $1 == "groups:" && / egress/ { out[i] = 1 }
+	    END {
+		for (k = 1; k <= n; k++) {
+			i = name[k]
+			if (i in ip && !(i in out) && i !~ /^(lo|tap)[0-9]/)
+				print i, ip[i]
+		}
+	    }'
+}
+
+# ---- The LAN: a veb(4) switch with this machine's LAN address on a
+# vport(4). A VM joins it through the switch "lan" of vm.conf.
+
+# The switches of vm.conf, one "NAME INTERFACE" on a line
+switches() {
+	conf_text | sed 's/#.*//' | awk '
+	function unq(s) { gsub(/"/, "", s); return s }
+	{
+		gsub(/[{}]/, " & ")
+		for (i = 1; i <= NF; i++)
+			tok[++n] = $i
+	}
+	END {
+		for (i = 1; i <= n; i++) {
+			t = tok[i]
+			if (t == "{")
+				depth++
+			else if (t == "}") {
+				if (--depth == 0 && sw != "")
+					print sw, (ifn == "" ? "-" : ifn)
+				if (depth == 0)
+					sw = ""
+			} else if (depth == 0 && t == "switch" && i < n) {
+				sw = unq(tok[++i])
+				ifn = ""
+			} else if (depth == 1 && sw != "" && t == "interface" &&
+			    i < n)
+				ifn = unq(tok[++i])
+		}
+	}'
+}
+
+# The names of the interfaces of this machine, one on a line
+if_names() {
+	ifconfig 2>/dev/null | sed -n 's/^\([a-z][a-z0-9]*\):.*/\1/p'
+}
+
+# find_lan: the veb that VMs can join, in $lan_veb, and the address of this
+# machine on its vport, in $lan_addr. $lan_err says why there is none.
+# $lan_switch is 1 if vm.conf has the switch "lan" on that veb already.
+find_lan() {
+	typeset found sw
+	lan_veb= lan_addr= lan_err= lan_switch=
+	found=$(ifconfig 2>/dev/null | awk '
+	    /^[a-z]/ { i = $1; sub(/:.*/, "", i); name[++n] = i; next }
+	    $1 == "groups:" { for (k = 2; k <= NF; k++) grp[i, $k] = 1 }
+	    $1 == "inet" && !(i in ip) { ip[i] = $2 }
+	    /^\t[a-z]+[0-9]+ flags=/ { member[i] = member[i] " " $1 }
+	    END {
+		for (k = 1; k <= n; k++) {
+			v = name[k]
+			if (!((v, "veb") in grp))
+				continue
+			c = split(member[v], m, " ")
+			for (j = 1; j <= c; j++)
+				if ((m[j], "vport") in grp && m[j] in ip) {
+					print v, ip[m[j]]
+					break
+				}
+		}
+	    }')
+	case $found in
+	'')
+		lan_err="this machine has no veb(4) with an address on a"
+		lan_err="$lan_err vport(4), so a VM cannot join its LAN."
+		lan_err="$lan_err vmtool(8) says what it needs"
+		return ;;
+	*"
+"*)
+		lan_err="this machine has more than one veb(4) with an address"
+		lan_err="$lan_err on a vport(4): $(print -r -- \
+		    $(print -r -- "$found" | cut -d ' ' -f 1))."
+		lan_err="$lan_err vmtool does not know which is the LAN"
+		return ;;
+	esac
+	set -- $found
+	lan_veb=$1 lan_addr=$2
+	sw=$(switches | awk '$1 == "lan" { print $2; exit }')
+	if [ "$sw" = "$lan_veb" ]; then
+		lan_switch=1
+	elif [ -n "$sw" ]; then
+		lan_err="$VM_CONF has the switch \"lan\" on $sw, not on"
+		lan_err="$lan_err $lan_veb, which has the LAN, so vmtool leaves"
+		lan_err="$lan_err it alone"
+	fi
+}
+
+# The step that puts the switch "lan" into vm.conf, when it is not there
+lan_switch_step() {
+	[ "$net" = lan ] && [ -z "$lan_switch" ] || return 0
+	step "Add the switch \"lan\" on $lan_veb to $VM_CONF" \
+"${d}tee -a $VM_CONF > /dev/null <<'END'
+switch \"lan\" {
+	interface $lan_veb
+	locked lladdr
+	group vms
+}
+END" "$1"
+}
+
+# lan_address MAC: the fixed address that dhcpd.conf gives to MAC
+lan_address() {
+	dhcp_hosts | awk -v mac="$1" '
+	    $2 == tolower(mac) && $3 != "-" { print $3; found = 1; exit }
+	    END { exit !found }'
+}
+
+# The note on the address of a VM on the LAN
+lan_help() {
+	print -r -- "# Its address: dhcpd on this machine gives it the one that
+# $DHCPD_CONF has for its MAC address. To add one:
+#   doas dhcptool add -n $name -m $mac"
+}
+
+# The rules that pf.conf needs, as comments
+pf_help() {
+	typeset dns nets= own unbound= but=
+	set -- $(lans)
+	own=$2
+	while [ $# -ge 2 ]; do
+		nets="$nets $1:network"
+		shift 2
+	done
+	rcctl check unbound >/dev/null 2>&1 && unbound=1
+	dns=$own
+	[ -n "$unbound" ] && [ -n "$dns" ] ||
+	    dns=$(awk '$1 == "nameserver" { print $2; exit }' "$RESOLV_CONF")
+	[ -z "$nets" ] || but=", but not your LAN"
+	print -r -- "
+# To let the VMs reach the internet$but, add to $PF_CONF,
+# above its other pass rules:
+#   match out on egress inet from $VM_NET to any nat-to (egress:0)
+#   pass in quick on tap inet proto { tcp, udp } from $VM_NET \\
+#       to any port domain rdr-to ${dns:-DNS-SERVER} port domain"
+	[ -z "$nets" ] || print -r -- "\
+#   block in quick on tap inet from $VM_NET \\
+#       to {$nets }"
+	print -r -- "\
+#   pass in quick on tap inet from $VM_NET to any"
+	[ "$(sysctl -n net.inet.ip.forwarding)" = 1 ] || print -r -- "\
+# This machine must forward packets too. In /etc/sysctl.conf:
+#   net.inet.ip.forwarding=1"
+	[ -z "$unbound" ] || print -r -- "\
+# unbound must answer the VMs. In unbound.conf:
+#   access-control: $VM_NET allow"
+}
+
+# ---- The review screen
+
+review() {
+	typeset notes= later=
+	[ -z "$netinst" ] || [ "$boot" = no ] || later=", after the install"
+	say
+	say "  1  Name         $name"
+	if [ -n "$netinst" ]; then
+		say "  2  Installer    netboot ($what)"
+	else
+		say "  2  ISO image    $iso ($what)"
+	fi
+	say "  3  Cores        $cores"
+	say "  4  RAM          $(size_text $ram)"
+	say "  5  Disk folder  $dir"
+	say "  6  Disk name    $file"
+	say "  7  Disk size    $(size_text $disk)"
+	say "  8  At boot      $boot$later"
+	case $net in
+	private) say "  9  Network      private, behind this machine" ;;
+	lan) say "  9  Network      lan, through $lan_veb" ;;
+	*) say "  9  Network      none" ;;
+	esac
+	rows=9
+	if adds_host; then
+		rows=10
+		say " 10  Address      $addr$([ "$addr" != auto ] ||
+		    print ", the first free one")"
+	fi
+	if [ -n "$netinst" ] && adds_host; then
+		rows=11
+		say " 11  User         $nb_user, with the key $nb_key"
+		say "     Password     $([ "$nb_pass" = none ] &&
+		    print "none, the key only" || print "a hash, from -P")"
+	fi
+	say
+	if ! grep -q '^vmm0 at' "$DMESG" 2>/dev/null; then
+		notes=1
+		say "Note: the kernel found no vmm(4), so no VM can run here."
+	fi
+	if [ $ram -ge $freeram ]; then
+		notes=1
+		say "Note: only $freeram MB of RAM is free."
+	fi
+	if [ -n "$netinst" ] && adds_host && no_private; then
+		notes=1
+		say "Note: the private key of $nb_key is not on this machine."
+		say "Log in to $name from the machine that has it."
+	fi
+	if [ $disk -gt $freedisk ]; then
+		notes=1
+		say "Note: the disk can outgrow the room in its folder."
+	fi
+	if [ $net = private ] && [ $pf != 0 ]; then
+		notes=1
+		say "Note: the internet needs rules in pf.conf." \
+		    "They come at the end."
+	fi
+	if [ $net = lan ] && [ -z "$lan_switch" ]; then
+		notes=1
+		say "Note: $VM_CONF gets the switch \"lan\" on $lan_veb first."
+	fi
+	[ -z "$notes" ] || say
+}
+
+is_row() {
+	why="type a number from 1 to ${rows:-8}, or only Enter to go on"
+	case $answer in
+	'') return 0 ;;
+	[1-9] | 1[01]) [ "$answer" -le "${rows:-8}" ] ;;
+	*) return 1 ;;
+	esac
+}
+
+# ---- The steps
+
+# step TITLE COMMANDS [UNDO]: one more step of the build. UNDO takes it back,
+# and is shown if this step or a later one fails.
+step() {
+	nsteps=$((nsteps + 1))
+	title[nsteps]=$1 cmds[nsteps]=$2 undo[nsteps]=$3
+}
+
+# Run the steps in order, and stop at the first that fails. Each has a shell
+# of its own with -e, which stops it at its first failed command, as in a
+# saved script: in ksh, set -e does not reach into eval.
+run_steps() {
+	typeset i=0 rc intr=
+	trap 'intr=1' INT
+	while [ $i -lt $nsteps ]; do
+		i=$((i + 1))
+		print -r -- "[$i/$nsteps] ${title[i]}"
+		/bin/ksh -e -c "${cmds[i]}"
+		rc=$?
+		[ $rc != 0 ] || [ -n "$intr" ] || continue
+		why="failed (exit status $rc)"
+		if [ -n "$intr" ]; then
+			why="was interrupted"
+			say	# after the ^C
+		fi
+		say "vmtool: step $i $why, so the rest was not run."
+		say "To undo what was done:"
+		while [ $i -gt 0 ]; do
+			[ -z "${undo[i]}" ] || say "${undo[i]}"
+			i=$((i - 1))
+		done
+		exit 1
+	done
+	trap 'exit 1' INT
+}
+
+# A MAC address with vmd's own prefix, and not in vm.conf
+new_mac() {
+	while :; do
+		mac=$(printf 'fe:e1:ba:%02x:%02x:%02x' $((RANDOM % 256)) \
+		    $((RANDOM % 256)) $((RANDOM % 256)))
+		{ conf_text; dhcp_hosts; } | grep -qi "$mac" || return 0
+	done
+}
+
+make_steps() {
+	typeset d="doas " q=$dir/$file mkdir= bak c=-c vmsdir= lo
+	typeset entry=$VMS_DIR/$name.conf src="cdrom \"$iso\"" atboot=$boot
+	nsteps=0
+	[ "$(id -u)" = 0 ] && d=
+	if [ -n "$netinst" ]; then
+		src="boot \"$rd\"
+	boot device net"
+		# Each start installs, so the VM must not start by itself yet
+		atboot=no
+	fi
+
+	[ -e "$FIRMWARE" ] || step "Get the BIOS that vmd starts VMs with" \
+	    "${d}fw_update vmm"
+	if ! rcctl check vmd >/dev/null 2>&1; then
+		step "Turn on vmd, which is off now" \
+"${d}rcctl enable vmd
+${d}rcctl start vmd" \
+"  ${d}rcctl stop vmd
+  ${d}rcctl disable vmd"
+	elif [ $atboot = yes ] && ! rcctl get vmd status >/dev/null 2>&1; then
+		step "Let vmd start when this machine boots" \
+		    "${d}rcctl enable vmd" "  ${d}rcctl disable vmd"
+	fi
+
+	[ -d "$dir" ] || mkdir="${d}mkdir -p $dir
+"
+	step "Make the disk, $(size_text $disk)" \
+	    "$mkdir${d}vmctl create -s $(size_conf $disk) $q" "  ${d}rm $q"
+
+	lo=
+	if [ $net = private ]; then
+		new_mac
+		lo="
+	local interface { lladdr $mac }"
+	elif [ $net = lan ]; then
+		new_mac
+		lo="
+	interface {
+		switch \"lan\"
+		lladdr $mac
+	}"
+	fi
+	if [ -e "$VM_CONF" ]; then
+		bak=$VM_CONF.$(date +%Y-%m-%d-%H%M%S).bak
+		step "Keep a copy of $VM_CONF" "${d}cp -p $VM_CONF $bak"
+		bak="  ${d}cp -p $bak $VM_CONF"
+	else
+		bak="  ${d}rm $VM_CONF"
+	fi
+	lan_switch_step "$bak"
+	[ -d "$VMS_DIR" ] || vmsdir="${d}mkdir -p $VMS_DIR
+"
+	# disable: without it, the reload below would start the VM at once,
+	# and its console would miss the installer's start
+	step "Add $name to $VM_CONF, with its entry in $entry" \
+"$vmsdir${d}tee $entry > /dev/null <<'END'
+# Made by vmtool(8). vmtool remove $name removes it.
+vm \"$name\" {
+	disable
+	cpus $cores
+	memory $(size_conf $ram)
+	disk \"$q\"
+	$src$lo
+}
+END
+echo 'include \"$entry\"' | ${d}tee -a $VM_CONF > /dev/null" "$bak
+  ${d}rm $entry
+  ${d}vmctl reload"
+	step "Check $VM_CONF, and load it" \
+"${d}vmd -n -f $VM_CONF
+${d}vmctl reload"
+
+	[ $atboot = no ] || step "Let $name start when this machine boots" \
+	    "${d}sed -i '/^[[:space:]]*disable\$/d' $entry"
+
+	# No terminal, no console: cu(1), which vmctl runs, needs one
+	[ -z "$run" ] || [ -t 0 ] || c=
+	if [ -n "$netinst" ]; then
+		# netboot must know the VM before it starts: else see show_notes
+		adds_host || return 0
+		netboot_step $name $mac $rd $addr
+		typeset t="Start $name: netboot installs it, then vmd stops"
+		step "$t it" "${d}vmctl start ${c:+$c }$name"
+		return 0
+	fi
+	! adds_host || dhcp_add_step $name $mac $addr
+	step "Start $name, with the OpenBSD installer on its console
+# (it says \"Boot failed\" first: the new disk is empty, so the ISO is next)" \
+	    "${d}vmctl start ${c:+$c }$name"
+}
+
+# go QUESTION CHECK DEFAULT WANT: with a terminal, and without -y and -r,
+# ask QUESTION, and run the steps if the answer is WANT. -r runs them.
+go() {
+	if [ -z "$run$yes" ] && { [ -n "$VMTOOL_TEST_TTY" ] ||
+	    { [ -t 0 ] && [ -t 1 ]; }; }; then
+		ask "$1" "$3" $2
+		print
+		if [ "$answer" = "$4" ]; then
+			run=1
+		else
+			print "# Nothing was run."
+		fi
+	fi
+	if [ -n "$run" ]; then
+		run_steps
+		print "\nDone.\n"
+	fi
+}
+
+is_confirm() {
+	why="type $name, or only Enter to keep the VM"
+	[ -z "$answer" ] || [ "$answer" = "$name" ]
+}
+
+# The settings of /etc/vmtool.conf: ram and disk in MB
+settings() {
+	VT_ISO_DIR= VT_DISK_DIR= VT_CORES=1 VT_RAM=1G VT_DISK=20G VT_USER=
+	VT_KEY=
+	if [ -r "$CONF" ]; then
+		. "$CONF" || die "cannot read $CONF"
+	fi
+	to_mb "$VT_RAM" && ram=$mb ||
+	    die "$CONF: VT_RAM is not a size: $VT_RAM"
+	to_mb "$VT_DISK" && disk=$mb ||
+	    die "$CONF: VT_DISK is not a size: $VT_DISK"
+	[ -z "$VT_DISK_DIR" ] || is_path "$VT_DISK_DIR" ||
+	    die "$CONF: VT_DISK_DIR is not a full path: $VT_DISK_DIR"
+}
+
+# This machine: its cores, the most RAM that a VM may have, the free RAM
+machine() {
+	ncpu=$(sysctl -n hw.ncpuonline)
+	maxram=$(($(sysctl -n hw.physmem) / 1048576))
+	limit=$(getcap -f "$LOGIN_CONF" -s datasize vmd 2>/dev/null)
+	to_mb "$limit" && [ $mb -gt 0 ] && [ $mb -lt $maxram ] && maxram=$mb
+	freeram=$(vmstat -s | awk '/bytes per page/ { size = $1 }
+	    $2 == "pages" && $3 == "free" { print int($1 * size / 1048576) }')
+}
+
+# The commands that change vm.conf need to read it, and what it includes
+can_read_conf() {
+	[ ! -e "$VM_CONF" ] || [ -r "$VM_CONF" ] ||
+	    die "cannot read $VM_CONF: run vmtool as root (doas vmtool)"
+}
+
+# ---- The output
+
+# The VMs that vmctl reload starts: those that start at boot, and are
+# stopped. $skip is the VM of the command, when it does not start.
+reload_starts() {
+	typeset vm boot state
+	print -r -- "$(entries)" | while IFS='|' read -r vm boot _; do
+		[ "$vm" != "$skip" ] || continue
+		[ "$boot" = yes ] || continue
+		state=$(field "$(vmd_says)" "$vm" | cut -d '|' -f 5)
+		[ "$state" != stopped ] || print -r -- "$vm"
+	done
+}
+
+show_steps() {
+	typeset i=0
+	# A script that is saved stops at its first failed command
+	[ -t 1 ] || [ -n "$run" ] || print "#!/bin/ksh
+set -e
+"
+	print -r -- "$header"
+	while [ $i -lt $nsteps ]; do
+		i=$((i + 1))
+		print -r -- "
+# $i. ${title[i]}
+${cmds[i]}"
+	done
+	print
+	case ${cmds[*]} in
+	*"vmctl reload"*)
+		set -- $(reload_starts)
+		[ $# = 0 ] || print -r -- "# Note: vmctl reload also" \
+		    "starts the stopped VMs that start at boot: $*
+" ;;
+	esac
+}
+
+show_notes() {
+	typeset more=" -d $dir" size pad b=
+	size=" -s $(size_conf $disk)"
+	typeset -L$((${#name} < 6 ? 7 - ${#name} : 1)) pad=" "
+	[ $boot = no ] || b=" -b"
+	if [ -n "$installed" ]; then
+		print -r -- "
+# $name does not netboot now: it starts from its disk.
+# To start it:  vmtool start -c $name
+# Let this first boot finish before you stop it."
+	elif [ -n "$netinst" ] && adds_host; then
+		print -r -- "# Leave the console:  ~.
+# Go back to it:      vmtool console $name
+# At the end, the installer says that it reboots, but vmd stops $name.
+# Then take the installer out of its entry, and start it from its disk:
+#   vmtool change$b -I none $name
+#   vmtool start -c $name
+# Let this first boot finish before you stop it."
+	elif [ -n "$netinst" ]; then
+		print -r -- "# To install $name:
+# 1. Add it to netboot, which asks for its user and SSH key:
+#      $(netboot_add $name $mac $rd $addr)
+# 2. Start it. The installer asks nothing. At the end, vmd stops $name,
+#    and vmtool takes the installer out of its entry:
+#      vmtool start -c -I $name
+# 3. Start it from its disk:${b:+
+#      vmtool change$b $name}
+#      vmtool start -c $name
+#    Let this first boot finish before you stop it."
+	else
+		print -r -- "# Leave the console:  ~.
+# Go back to it:      vmtool console $name
+# Start $name later:${pad}vmtool start -c $name"
+	fi
+	if [ -n "$netinst" ] && adds_host && no_private; then
+		print -r -- "# The private key of $nb_key is not on this" \
+		    "machine.
+# Log in to $name from the machine that has it."
+	fi
+	if [ $net = private ]; then
+		print "# Its address:        vmtool list shows it," \
+		    "while the VM runs"
+		[ $pf = 0 ] || pf_help
+	elif [ $net = lan ] && adds_host; then
+		host_address $mac
+	elif [ $net = lan ] && [ -z "$netinst" ]; then
+		lan_help
+	fi
+	[ -n "$auto_file" ] || more="$more -f $file"
+	more=$more$b
+	[ $net = private ] || more="$more -N $net"
+	[ $net != lan ] || [ "$addr" = auto ] || more="$more -a $addr"
+	[ -z "$no_tools" ] || more="$more -T"
+	if [ -n "$netinst" ] && [ -n "$nb_user" ]; then
+		more="$more \\
+#     -u $nb_user${nb_key:+ -k $nb_key}"
+		[ "$nb_pass" = none ] || more="$more -P '$nb_pass'"
+	fi
+	print -r -- "
+# To build the same again, with no questions (-r also runs it):
+# vmtool create -y -n $name -p $cores -m $(size_conf $ram)$size \\
+#    $more \\
+#     ${netinst:+-I}${iso:+-i $iso}"
+}
+
+# host_address MAC: the note on the address that a step gave to MAC
+host_address() {
+	typeset a
+	if [ -n "$run" ] && a=$(lan_address "$1"); then
+		print -r -- "# Its address:        $a, from $DHCPD_CONF"
+	elif [ "${addr:-auto}" = auto ]; then
+		print -r -- "# Its address:        the first free one"
+	else
+		print -r -- "# Its address:        $addr"
+	fi
+}
+
+# ---- The VMs that there are
+
+# The entries of vm.conf, one "NAME|BOOT|CORES|RAM|DISK|LOCAL|MAC" on a
+# line. BOOT is yes or no, DISK the first disk, and LOCAL is yes if the first
+# interface is the private one, lan if it is on the switch "lan", and none
+# if there is no interface. MAC is the lladdr of the first interface. A
+# value that the entry lacks is "-".
+entries() {
+	conf_text | sed 's/#.*//' | awk '
+	function unq(s) { gsub(/"/, "", s); return s }
+	{
+		gsub(/[{}]/, " & ")
+		for (i = 1; i <= NF; i++)
+			tok[++n] = $i
+	}
+	END {
+		for (i = 1; i <= n; i++) {
+			t = tok[i]
+			if (t == "{") {
+				depth++
+			} else if (t == "}") {
+				if (--depth == 0 && vm != "")
+					printf "%s|%s|%s|%s|%s|%s|%s\n", vm,
+					    boot, cpus, mem, disk,
+					    nif ? lo : "none", mac
+				if (depth == 0)
+					vm = ""
+			} else if (depth == 0) {
+				if (t == "vm" && i < n) {
+					vm = unq(tok[++i])
+					boot = "yes"; lo = "no"
+					cpus = mem = disk = mac = "-"
+					nif = 0
+				}
+			} else if (vm != "" && depth == 2 && nif == 1) {
+				# In the block of the first interface
+				if (t == "switch" && i < n &&
+				    unq(tok[i + 1]) == "lan" && lo == "no")
+					lo = "lan"
+				else if (t == "lladdr" && i < n &&
+				    tok[i + 1] ~ /^[0-9a-fA-F:]+$/)
+					mac = tok[++i]
+			} else if (vm != "" && depth == 1) {
+				if (t == "disable")
+					boot = "no"
+				else if (t == "enable")
+					boot = "yes"
+				else if (t == "cpus")
+					cpus = tok[++i]
+				else if (t == "memory")
+					mem = tok[++i]
+				else if (t == "disk" && disk == "-")
+					disk = unq(tok[++i])
+				else if (t == "local" &&
+				    tok[i + 1] == "interface") {
+					if (nif++ == 0)
+						lo = "yes"
+					i++
+				} else if (t == "interface" ||
+				    t == "interfaces")
+					nif++
+			}
+		}
+	}'
+}
+
+# What vmd says, one "NAME|ID|CORES|RAM|STATE" on a line. vmctl status
+# fails if vmd is off, or if the user is not root nor in the group wheel.
+vmd_says() {
+	vmctl status 2>/dev/null | awk 'NR > 1 && NF >= 9 {
+		print $NF "|" $1 "|" $3 "|" $4 "|" $8
+	}'
+}
+
+# kb_text KB: as people read it, such as 256 KB, 2.5 GB, 20 GB
+kb_text() {
+	print $1 | awk '{
+		n = $1; u = "KB"
+		if (n >= 1024) { n /= 1024; u = "MB" }
+		if (n >= 1024) { n /= 1024; u = "GB" }
+		if (n >= 1024) { n /= 1024; u = "TB" }
+		s = n < 10 ? sprintf("%.1f", n) : sprintf("%d", n + 0.5)
+		sub(/\.0$/, "", s)
+		print s " " u
+	}'
+}
+
+# disk_sizes FILE: "SIZE|USED" as people read them. SIZE is "-" when only
+# root can read the disk; both are "none" if there is no disk.
+disk_sizes() {
+	typeset f=$1 size=- used kb
+	[ -e "$f" ] || { print "none|none"; return; }
+	used=$(kb_text "$(du -k "$f" | awk '{ print $1 }')")
+	if [ -r "$f" ]; then
+		if [ "$(od -An -N4 -tx1 "$f" | tr -d ' \n')" = 514649fb ]; then
+			# qcow2: the size of the disk is at byte 24, in 8 bytes
+			kb=$(od -An -j24 -N8 -tu1 "$f" | awk '{
+				for (i = 1; i <= NF; i++)
+					n = n * 256 + $i
+			} END { printf "%.0f", n / 1024 }')
+		else
+			kb=$(ls -ln "$f" | awk '{ printf "%.0f", $5 / 1024 }')
+		fi
+		size=$(kb_text "$kb")
+	fi
+	print -r -- "$size|$used"
+}
+
+# address ID: the address of the VM, on the private network. This
+# machine has 100.64.ID.2.
+address() {
+	print 100.$((64 + $1 / 256)).$(($1 % 256)).3
+}
+
+# entry_value NAME KEY: the word after the first KEY in the entry of NAME in
+# vm.conf, if any. "device" gives net for a VM that netboot installs.
+entry_value() {
+	conf_text | sed 's/#.*//' | awk -v n="$1" -v key="$2" '
+	function unq(s) { gsub(/"/, "", s); return s }
+	{
+		gsub(/[{}]/, " & ")
+		for (i = 1; i <= NF; i++)
+			tok[++k] = $i
+	}
+	END {
+		for (i = 1; i <= k; i++) {
+			t = tok[i]
+			if (t == "{")
+				depth++
+			else if (t == "}") {
+				if (--depth == 0)
+					vm = 0
+			} else if (depth == 0 && t == "vm" && i < k)
+				vm = unq(tok[++i]) == n
+			else if (vm && depth == 1 && t == key && i < k) {
+				print unq(tok[++i])
+				exit
+			}
+		}
+	}'
+}
+
+# net_boots NAME: does each start of NAME run the installer of netboot?
+net_boots() {
+	[ "$(entry_value "$1" device)" = net ]
+}
+
+# field LINES NAME: the line of LINES whose first field is NAME
+field() {
+	print -r -- "$1" | awk -F '|' -v n="$2" '$1 == n { print; exit }'
+}
+
+# The list of the VMs, with notes to standard error. It returns 1 if there
+# are no VMs.
+list_vms() {
+	typeset vm line boot cores ram disk lo mac id state size used addr
+	typeset f i=0 j row v oifs=$IFS
+	# The widths of the columns: at least those of the heading
+	set -A w 4 8 5 6 6 7 4 7
+	e=$(entries) s=$(vmd_says) hidden=0
+	# The names: those of vm.conf, then those that only vmd knows
+	set -A names -- $(print -r -- "$e" | cut -d '|' -f 1)
+	for vm in $(print -r -- "$s" | cut -d '|' -f 1); do
+		[ -n "$(field "$e" "$vm")" ] || names[${#names[*]}]=$vm
+	done
+	if [ ${#names[*]} = 0 ]; then
+		list_notes
+		return 1
+	fi
+	for vm in "${names[@]}"; do
+		boot=- cores=- ram=- disk=- lo=no mac=- id= state=-
+		line=$(field "$e" "$vm")
+		if [ -n "$line" ]; then
+			IFS='|' read -r _ boot cores ram disk lo mac <<-EOF
+			$line
+			EOF
+		fi
+		line=$(field "$s" "$vm")
+		if [ -n "$line" ]; then
+			IFS='|' read -r _ id cores ram state <<-EOF
+			$line
+			EOF
+		fi
+		! to_mb "$ram" || ram=$(size_text $mb)
+		size=- used=-
+		[ "$disk" = - ] || IFS='|' read -r size used <<-EOF
+		$(disk_sizes "$disk")
+		EOF
+		[ "$disk" = - ] || [ "$size" != - ] || hidden=1
+		addr=-
+		[ "$state" != running ] || [ "$lo" != yes ] ||
+		    addr=$(address $id)
+		[ "$lo" != none ] || addr=none
+		# On the LAN: the address that dhcpd.conf gives to its MAC
+		[ "$lo" != lan ] || addr=$(lan_address "$mac") || addr=lan
+		row[i]="$vm|$state|$cores|$ram|$size|$used|$boot|$addr"
+		i=$((i + 1))
+	done
+	# Values such as "1536 MB" are wider than the heading
+	for line in "${row[@]}"; do
+		IFS='|'
+		set -A v -- $line
+		IFS=$oifs
+		j=0
+		while [ $j -lt 7 ]; do
+			[ ${#v[j]} -le ${w[j]} ] || w[j]=${#v[j]}
+			j=$((j + 1))
+		done
+	done
+	f="%-${w[0]}s  %-${w[1]}s  %-${w[2]}s  %-${w[3]}s  %-${w[4]}s"
+	f="$f  %-${w[5]}s  %-${w[6]}s  %s\n"
+	printf "$f" NAME STATE CORES RAM DISK USED BOOT ADDRESS
+	for line in "${row[@]}"; do
+		IFS='|' read -r vm state cores ram size used boot addr <<-EOF
+		$line
+		EOF
+		printf "$f" "$vm" "$state" "$cores" "$ram" "$size" "$used" \
+		    "$boot" "$addr"
+	done
+	list_notes
+}
+
+# Why some of the list is not known
+list_notes() {
+	if [ -e "$VM_CONF" ] && [ ! -r "$VM_CONF" ]; then
+		say "Note: only root can read $VM_CONF, so its VMs are" \
+		    "missing. Run: doas vmtool list"
+	fi
+	if ! rcctl check vmd >/dev/null 2>&1; then
+		say "Note: vmd is off, so no VM runs."
+	# vmctl status exits 1 when it has no VMs, so its heading tells
+	elif [ -z "$s" ] && ! vmctl status 2>/dev/null | grep -q '^ *ID '; then
+		say "Note: only root and the group wheel can ask vmd, so the" \
+		    "states are not known."
+	elif ! rcctl get vmd status >/dev/null 2>&1 &&
+	    print -r -- "$e" | cut -d '|' -f 2 | grep -qx yes; then
+		say "Note: vmd does not start when this machine boots, so no" \
+		    "VM does."
+	fi
+	[ "$hidden" = 0 ] || say "Note: only root can read the disks, so" \
+	    "their sizes are not known. Run: doas vmtool list"
+	# vmd does not start with such a switch, and vmd -n does not say so
+	typeset sw ifn have
+	have=$(if_names)
+	switches | while read -r sw ifn; do
+		[ "$ifn" != - ] || continue
+		print -r -- "$have" | grep -Fqx -- "$ifn" ||
+		    say "Note: the switch \"$sw\" of $VM_CONF is on $ifn," \
+			"which this machine does not have. vmd does not start" \
+			"with such a switch."
+	done
+	typeset vm in=
+	for vm in $(print -r -- "$e" | cut -d '|' -f 1); do
+		! net_boots "$vm" || say "Note: each start of $vm installs it" \
+		    "with netboot. After the install:" \
+		    "vmtool change -I none $vm"
+		owned "$vm" || ! inline_block "$vm" >/dev/null || in="$in $vm"
+	done
+	[ -z "$in" ] || say "Note: vmtool remove needs a file of its own for" \
+	    "each VM. To give one to$in: vmtool adopt NAME"
+}
+
+# vmtool with no command: the VMs, and what to do next
+home() {
+	list_vms || print "No VMs yet."
+	print -r -- "
+To build a VM:      vmtool create
+To start one:       vmtool start -c NAME
+To stop one:        vmtool stop NAME
+To open a console:  vmtool console NAME
+To change one:      vmtool change NAME
+To remove one:      vmtool remove NAME
+All the commands:   vmtool -h"
+}
+
+# ---- vmtool start, stop and console
+
+# vm_say NAME: puts in $state what vmd says of NAME: running, stopped, or
+# "" when vmd does not answer (an ordinary user). It ends vmtool if vmd is
+# off, or if neither vm.conf nor vmd knows NAME.
+vm_say() {
+	typeset s
+	rcctl check vmd >/dev/null 2>&1 || die "vmd is off. To turn it on:" \
+	    "doas rcctl enable vmd && doas rcctl start vmd"
+	s=$(vmd_says)
+	state=$(field "$s" "$1" | cut -d '|' -f 5)
+	[ -n "$state" ] && return
+	if [ -n "$s" ] || vmctl status 2>/dev/null | grep -q '^ *ID '; then
+		die "vmd has no VM $1"
+	fi
+	[ ! -r "$VM_CONF" ] || vm_known "$1" || die "$VM_CONF has no VM $1"
+}
+
+# vm_run COMMAND...: shows the command, then runs it
+vm_run() {
+	say "$*"
+	"$@"
+}
+
+# The address of NAME, if it is on the private network
+say_address() {
+	typeset id lo mac addr
+	id=$(field "$(vmd_says)" "$1" | cut -d '|' -f 2)
+	lo=$(field "$(entries)" "$1" | cut -d '|' -f 6)
+	if [ "$lo" = yes ] && [ -n "$id" ]; then
+		say "Its address: $(address $id). This machine is" \
+		    "100.$((64 + id / 256)).$((id % 256)).2 to it."
+	elif [ "$lo" = none ]; then
+		say "It has no network, so only its console reaches it."
+	elif [ "$lo" = lan ]; then
+		mac=$(field "$(entries)" "$1" | cut -d '|' -f 7)
+		if addr=$(lan_address "$mac"); then
+			say "It is on the LAN. Its address: $addr, from" \
+			    "$DHCPD_CONF."
+		else
+			say "It is on the LAN, but $DHCPD_CONF has no address" \
+			    "for its MAC address, $mac. To add one:" \
+			    "doas dhcptool add -n $1 -m $mac"
+		fi
+	fi
+}
+
+# The commands that vmctl needs root for
+as_root() {
+	[ "$(id -u)" = 0 ] || set -- doas "$@"
+	vm_run "$@"
+}
+
+leave_note() {
+	say "To leave the console, type ~. at the start of a line. Through" \
+	    "ssh, type ~~. instead."
+}
+
+# is_written NAME: has an install written to the disk of NAME? An install
+# writes gigabytes, and a new disk holds less than 1 MB. $used is the size.
+is_written() {
+	typeset f kb
+	f=$(field "$(entries)" "$1" | cut -d '|' -f 5)
+	[ -e "$f" ] || return 1
+	kb=$(du -k "$f" | awk '{ print $1 }')
+	used=$(kb_text "${kb:-0}")
+	[ "${kb:-0}" -gt 102400 ]
+}
+
+# end_install NAME [-b]: when the installer has stopped NAME, take the
+# installer out of its entry, so that NAME starts from its disk. The
+# installer says that it reboots, but vmd stops a VM with "boot device" at
+# a reboot. It returns 1 if NAME still installs, or runs.
+end_install() {
+	typeset i=0 s
+	net_boots "$1" || return 0
+	is_written "$1" || return 1
+	while :; do
+		s=$(field "$(vmd_says)" "$1" | cut -d '|' -f 5)
+		[ "$s" != stopped ] || break
+		[ $i -lt 3 ] || return 1
+		sleep 1
+		i=$((i + 1))
+	done
+	print "\nThe installer has stopped $1. vmtool takes it out of the" \
+	    "entry now:\n"
+	(OPTIND=1; nb_said=1; change -r -y $2 -I none "$1")
+}
+
+# has_tty: can vmtool ask?
+has_tty() {
+	[ -n "$VMTOOL_TEST_TTY" ] || { [ -t 0 ] && [ -t 1 ]; }
+}
+
+# The start of a VM that netboot installs. Each start runs the installer,
+# which erases the disk while netboot has the answers, so it needs -I.
+# Without it, a VM whose install looks done can lose the installer first.
+# $2 is set when the console is open: vmtool waits for the end.
+check_install() {
+	typeset rd mac
+	if ! net_boots "$name"; then
+		[ -z "$1" ] || die "netboot does not install $name: its entry" \
+		    "has no \"boot device net\". vmtool create -I makes such" \
+		    "a VM"
+		return 0
+	fi
+	if [ -z "$1" ]; then
+		is_written "$name" || die "this start would install $name" \
+		    "with netboot, and erase its disk. To install it:" \
+		    "vmtool start -I $name"
+		has_tty || die "the entry of $name still starts the" \
+		    "installer, but its disk holds $used: the install looks" \
+		    "done. To take the installer out: vmtool change -I none" \
+		    "$name"
+		say "The install of $name looks done: its disk holds $used."
+		rd="Take the installer out of its entry, and start it from"
+		ask "$rd its disk?" yes is_yesno
+		[ "$answer" = yes ] || { say "Nothing was run."; exit 0; }
+		say
+		(OPTIND=1; nb_said=1; change -r -y -I none "$name") || exit 1
+		say
+		say "$name does not netboot now: it starts from its disk."
+		return 0
+	fi
+	rd=$(entry_value "$name" boot)
+	[ -e "$rd" ] || die "the installer of $name is not there: $rd. To" \
+	    "take it out of the entry: vmtool change -I none $name"
+	mac=$(field "$(entries)" "$name" | cut -d '|' -f 7)
+	[ ! -r "$DHCPD_CONF" ] || lan_address "$mac" >/dev/null ||
+	    die "$DHCPD_CONF has no address for $name, so netboot cannot" \
+	    "install it. Run first: $(netboot_add "$name" "$mac" "$rd")"
+	if [ -n "$2" ]; then
+		say "At the end, vmd stops $name, and vmtool takes the" \
+		    "installer out of its entry."
+	else
+		say "At the end, vmd stops $name. Then: vmtool change -I none" \
+		    "$name"
+	fi
+}
+
+start_vm() {
+	typeset c= inst= iso f
+	while getopts chI opt; do
+		case $opt in
+		c) c=1 ;;
+		h) help; exit 0 ;;
+		I) inst=1 ;;
+		*) usage >&2; exit 1 ;;
+		esac
+	done
+	shift $((OPTIND - 1))
+	[ $# = 1 ] || { usage >&2; exit 1; }
+	name=$1
+	vm_say "$name"
+	if [ "$state" = running ]; then
+		say "$name runs already."
+		[ -n "$c" ] || { say_address "$name"; exit 0; }
+		leave_note
+		as_root vmctl console "$name"
+		exit
+	fi
+	for f in "$VM_CONF" "$VMS_DIR/$name.conf"; do
+		[ ! -e "$f" ] || [ -r "$f" ] || die "only root can read $f," \
+		    "so vmtool cannot tell whether this start would erase the" \
+		    "disk of $name. Run: doas vmtool start $name"
+	done
+	check_install "$inst" "$c"
+	# vmctl only says that it cannot open the file
+	iso=$(entry_value "$name" cdrom)
+	[ -z "$iso" ] || [ -e "$iso" ] || die "the ISO image of $name is" \
+	    "not there: $iso. To take it out of the entry:" \
+	    "vmtool change -i none $name"
+	if [ -n "$c" ]; then
+		leave_note
+		as_root vmctl start -c "$name" || exit
+		[ -n "$inst" ] && end_install "$name" &&
+		    say "$name does not netboot now: it starts from its disk." \
+			"To start it: vmtool start -c $name"
+		exit 0
+	fi
+	as_root vmctl start "$name" || exit
+	say_address "$name"
+	say "To open its console: vmtool console $name"
+}
+
+stop_vm() {
+	typeset f=
+	while getopts fh opt; do
+		case $opt in
+		f) f=1 ;;
+		h) help; exit 0 ;;
+		*) usage >&2; exit 1 ;;
+		esac
+	done
+	shift $((OPTIND - 1))
+	[ $# = 1 ] || { usage >&2; exit 1; }
+	name=$1
+	vm_say "$name"
+	[ "$state" != stopped ] || { say "$name is stopped already."; exit 0; }
+	as_root vmctl stop ${f:+-f }-w "$name"
+}
+
+console_vm() {
+	while getopts h opt; do
+		case $opt in
+		h) help; exit 0 ;;
+		*) usage >&2; exit 1 ;;
+		esac
+	done
+	shift $((OPTIND - 1))
+	[ $# = 1 ] || { usage >&2; exit 1; }
+	name=$1
+	vm_say "$name"
+	[ "$state" != stopped ] || die "$name is stopped. To start it, and" \
+	    "open its console: vmtool start -c $name"
+	leave_note
+	as_root vmctl console "$name"
+}
+
+# ---- vmtool create
+
+create() {
+
+	run= yes=
+	opt_name= opt_iso= opt_cores= opt_ram= opt_dir= opt_file= opt_disk=
+	opt_boot= opt_net= opt_addr= opt_user= opt_key= no_tools=
+	name= iso= what= cores= ram= dir= file= disk= boot= net= auto_file=
+	reviewing= rows=9 netinst= rd= addr=auto nb_user= nb_key= nb_pass=none
+	while getopts a:bd:f:hIi:k:m:N:n:P:p:rs:Tu:Vy opt; do
+		case $opt in
+		a) opt_addr=$OPTARG ;;
+		b) opt_boot=yes ;;
+		d) opt_dir=$OPTARG ;;
+		f) opt_file=$OPTARG ;;
+		h) help; exit 0 ;;
+		I) netinst=1 ;;
+		i) opt_iso=$OPTARG ;;
+		k) opt_key=$OPTARG ;;
+		m) opt_ram=$OPTARG ;;
+		N) opt_net=$OPTARG ;;
+		n) opt_name=$OPTARG ;;
+		P) nb_pass=$OPTARG ;;
+		p) opt_cores=$OPTARG ;;
+		r) run=1 ;;
+		s) opt_disk=$OPTARG ;;
+		T) no_tools=1 ;;
+		u) opt_user=$OPTARG ;;
+		V) print "vmtool $VERSION"; exit 0 ;;
+		y) yes=1 ;;
+		*) usage >&2; exit 1 ;;
+		esac
+	done
+	shift $((OPTIND - 1))
+	[ $# = 0 ] || { usage >&2; exit 1; }
+
+	settings
+	cores=$VT_CORES
+	can_read_conf
+	trap 'exit 1' HUP INT TERM
+	machine
+	pf_ready
+	pf=$?
+	find_lan
+	if [ -n "$netinst" ]; then
+		[ -z "$opt_iso" ] || die "use -I or -i, not both"
+		[ -z "$lan_err" ] || die "$lan_err"
+		opt_net=${opt_net:-lan}
+		rd=$(newest_rd)
+		[ -n "$rd" ] || die "there is no bsd.rd in $NETBOOT, so" \
+		    "netboot(8) does not serve OpenBSD here"
+		what="OpenBSD $(rd_version "$rd")"
+		answer=$nb_pass
+		is_hash || die "-P: $why"
+	else
+		[ -z "$opt_user$opt_key" ] && [ "$nb_pass" = none ] ||
+		    die "-u, -k and -P are for -I only"
+	fi
+	dir=$(suggest_dir)
+	sug_iso=$(suggest_iso)
+
+	# The questions, then the review
+	q_name
+	[ -n "$netinst" ] || q_iso
+	q_cores
+	q_ram
+	q_dir
+	q_file
+	q_disk
+	q_boot
+	q_net
+	if [ -n "$opt_addr" ]; then
+		[ "$net" = lan ] || die "-a is for the network lan only"
+		q_addr
+	fi
+	# The user and the key for netboot; printed in its command without it
+	if [ -n "$netinst" ] && adds_host; then
+		q_user
+		q_key
+	else
+		[ -z "$opt_user" ] || q_user
+		[ -z "$opt_key" ] || q_key
+	fi
+	while [ -z "$yes" ]; do
+		reviewing=1
+		review
+		ask "Enter to go on, or a number to change it" "" is_row
+		case $answer in
+		1) q_name ;;
+		2) q_iso ;;
+		3) q_cores ;;
+		4) q_ram ;;
+		5) q_dir ;;
+		6) q_file ;;
+		7) q_disk ;;
+		8) q_boot ;;
+		9) q_net ;;
+		10) q_addr ;;
+		11) q_user; q_key ;;
+		*)	hosts_free && break
+			say "  $why" ;;
+		esac
+	done
+	[ -n "$yes" ] || say
+	hosts_free || die "$why"
+
+	make_steps
+	header="# $name: $cores core(s), $(size_text $ram) RAM,"
+	header="$header $(size_text $disk) disk, $what${netinst:+ with netboot}"
+	show_steps
+	go "Run these $nsteps steps now?" is_yesno no yes
+	# The console was open to the end of the install, or the VM runs
+	installed=
+	if [ -n "$run" ] && [ -n "$netinst" ] && adds_host; then
+		typeset b=
+		[ $boot = no ] || b=-b
+		! end_install "$name" $b || installed=1
+	fi
+	show_notes
+}
+
+# ---- vmtool change
+
+# The ISO image of change: one, or none
+qc_iso() {
+	ask "ISO image, or none" "${iso:-none}" is_iso_none "$opt_iso"
+	iso=$answer opt_iso=
+	[ "$iso" != none ] || iso=
+}
+
+is_iso_none() {
+	[ "$answer" != none ] || return 0
+	is_iso
+}
+
+# VMs that netboot installs do not start at boot: each start erases the disk
+qc_boot() {
+	ask "Start it when this machine boots?" "$boot" is_boot "$opt_boot"
+	boot=$answer opt_boot=
+}
+
+is_boot() {
+	is_yesno || return 1
+	why="netboot would install $name at each boot of this machine. Take"
+	why="$why its installer out first: -I none"
+	[ "$answer" = no ] || [ -z "$netinst" ] || [ "$old_boot" = yes ]
+}
+
+# The network of change: private, lan or none, but vmtool does not change
+# another kind
+qc_net() {
+	typeset why="$name has a network of another kind, which vmtool does not"
+	why="$why change. To change it, edit $f"
+	if [ "$old_net" = other ]; then
+		[ -z "$opt_net" ] || die "$why"
+		say "  $why"
+		return 0
+	fi
+	q_net
+}
+
+# net_kind FILE: the network of the entry in FILE: private (only the
+# private interface), lan (only an interface on the switch "lan"), none (no
+# interface), or other
+net_kind() {
+	sed 's/#.*//' "$1" | awk '
+	function unq(s) { gsub(/"/, "", s); return s }
+	{
+		gsub(/[{}]/, " & ")
+		for (i = 1; i <= NF; i++)
+			tok[++n] = $i
+	}
+	END {
+		for (i = 1; i <= n; i++) {
+			t = tok[i]
+			if (t == "{")
+				depth++
+			else if (t == "}")
+				depth--
+			else if (depth == 2 && kind == "if" && t == "switch" &&
+			    i < n && unq(tok[i + 1]) == "lan")
+				lan++
+			else if (depth != 1)
+				continue
+			else if (t == "local" && tok[i + 1] == "interface") {
+				lo++
+				kind = "local"
+				i++
+			} else if (t == "interface" || t == "interfaces") {
+				other++
+				kind = "if"
+			}
+		}
+		if (!lo && other == 1 && lan == 1)
+			print "lan"
+		else
+			print other ? "other" : lo ? "private" : "none"
+	}'
+}
+
+# was OLD NEW: " (was OLD)" if the value changed
+was() {
+	[ "$1" = "$2" ] || print -r -- " (was $1)"
+}
+
+change_review() {
+	typeset i=${iso:-none} o=${old_iso:-none} n=$net$(was "$old_net" "$net")
+	[ -z "$iso" ] || i="$iso (OpenBSD $(iso_version "$iso"))"
+	[ "$net" != other ] || n="another kind, in $f"
+	[ "$net" != lan ] ||
+	    n="lan${lan_veb:+, through $lan_veb}$(was "$old_net" "$net")"
+	say
+	say "  1  Cores        $cores$(was "$old_cores" "$cores")"
+	say "  2  RAM          $(size_text $ram)$(was "$(size_text $old_ram)" \
+	    "$(size_text $ram)")"
+	say "  3  ISO image    $i$(was "$o" "${iso:-none}")"
+	say "  4  At boot      $boot$(was "$old_boot" "$boot")"
+	say "  5  Network      $n"
+	[ -z "$old_netinst" ] || say "  6  Installer    $([ -n "$netinst" ] &&
+	    print netboot || print "none (was netboot)")"
+	say "     Disk         ${disk:-none}"
+	say
+	if [ "$net" = lan ] && [ "$old_net" != lan ] &&
+	    [ -z "$lan_switch" ]; then
+		say "Note: $VM_CONF gets the switch \"lan\" on $lan_veb first."
+		say
+	fi
+}
+
+# The entry file with the new values. A line that it lacks comes after the
+# line of "vm", and every other line stays as it is. A new network takes out
+# the interface of the old one; private and lan put their own in at the end.
+# -I none takes out the lines of "boot".
+new_entry() {
+	typeset n= drop=
+	[ "$net" = "$old_net" ] || n=$net
+	[ "$netinst" = "$old_netinst" ] || drop=1
+	awk -v c="$cores" -v m="$(size_conf $ram)" -v iso="$iso" \
+	    -v boot="$boot" -v net="$n" -v mac="$mac" -v drop="$drop" '
+	function ind(l) {
+		match(l, /^[ \t]*/)
+		return substr(l, 1, RLENGTH)
+	}
+	NR == FNR {
+		code = $0
+		sub(/#.*/, "", code)
+		split(code, w)
+		has[w[1]] = 1
+		next
+	}
+	{
+		code = $0
+		sub(/#.*/, "", code)
+		split(code, w)
+		before = depth
+		open = gsub(/[{]/, "{", code) - gsub(/[}]/, "}", code)
+		depth += open
+	}
+	skip {
+		skip += open
+		next
+	}
+	net != "" && before == 1 &&
+	    (w[1] == "local" && w[2] ~ /^interface/ || w[1] ~ /^interface/) {
+		skip = open
+		next
+	}
+	net == "private" && before == 1 && w[1] == "}" {
+		print "\tlocal interface { lladdr " mac " }"
+		net = ""
+	}
+	net == "lan" && before == 1 && w[1] == "}" {
+		print "\tinterface {\n\t\tswitch \"lan\""
+		print "\t\tlladdr " mac "\n\t}"
+		net = ""
+	}
+	drop && before == 1 && w[1] == "boot" { next }
+	w[1] == "cpus" { print ind($0) "cpus " c; next }
+	w[1] == "memory" { print ind($0) "memory " m; next }
+	w[1] == "cdrom" {
+		if (iso != "")
+			print ind($0) "cdrom \"" iso "\""
+		next
+	}
+	w[1] == "disable" { if (boot == "no") print; next }
+	w[1] == "enable" {
+		print ind($0) (boot == "no" ? "disable" : "enable")
+		next
+	}
+	{ print }
+	w[1] == "vm" {
+		if (!has["cpus"])
+			print "\tcpus " c
+		if (!has["memory"])
+			print "\tmemory " m
+		if (iso != "" && !has["cdrom"])
+			print "\tcdrom \"" iso "\""
+		if (boot == "no" && !has["disable"] && !has["enable"])
+			print "\tdisable"
+	}' "$1" "$1"
+}
+
+change() {
+	typeset f ts state running= d="doas " changes= new rl= url= nb_none=
+	typeset old_cores old_ram old_iso old_boot old_net old_netinst old_mac
+	run= yes= reviewing= opt_inst= netinst= no_tools= addr=auto
+	opt_cores= opt_ram= opt_iso= opt_boot= opt_net= iso= boot= net= mac=
+	while getopts bBhI:i:m:N:p:rTy opt; do
+		case $opt in
+		b) opt_boot=yes ;;
+		B) opt_boot=no ;;
+		h) help; exit 0 ;;
+		I) opt_inst=$OPTARG ;;
+		i) opt_iso=$OPTARG ;;
+		m) opt_ram=$OPTARG ;;
+		N) opt_net=$OPTARG ;;
+		p) opt_cores=$OPTARG ;;
+		r) run=1 ;;
+		T) no_tools=1 ;;
+		y) yes=1 ;;
+		*) usage >&2; exit 1 ;;
+		esac
+	done
+	shift $((OPTIND - 1))
+	[ $# = 1 ] || { usage >&2; exit 1; }
+	name=$1
+	can_read_conf
+	[ "$(id -u)" = 0 ] && d=
+	f=$VMS_DIR/$name.conf
+	vm_known "$name" || die "$VM_CONF has no VM $name"
+	if ! owned "$name"; then
+		inline_block "$name" >/dev/null && die "$name is in" \
+		    "$VM_CONF itself. To give it a file of its own:" \
+		    "vmtool adopt $name"
+		die "vmtool did not make $name, so it leaves it alone"
+	fi
+	[ -z "$opt_inst" ] || [ "$opt_inst" = none ] || die "-I takes only" \
+	    "none here. vmtool create -I makes a VM that netboot installs"
+	state=$(field "$(vmd_says)" "$name" | cut -d '|' -f 5)
+	case $state in
+	'' | stopped) ;;
+	*) running=1 ;;
+	esac
+	if net_boots "$name"; then
+		netinst=1
+		[ -z "$running" ] || die "netboot installs $name now. The" \
+		    "installer stops it at the end; change it then. To stop" \
+		    "it now: vmtool stop -f $name"
+	fi
+	settings
+	machine
+	find_lan
+	trap 'exit 1' HUP INT TERM
+
+	# The values of the entry; vmd's own when it has none
+	cores=$(conf_values cpus "$f" | sed -n 1p)
+	cores=${cores:-1}
+	to_mb "$(conf_values memory "$f" | sed -n 1p)" && ram=$mb || ram=512
+	iso=$(conf_values cdrom "$f" | sed -n 1p)
+	boot=yes
+	! sed 's/#.*//' "$f" | grep -qE '^[[:space:]]*disable[[:space:]]*$' ||
+	    boot=no
+	disk=$(conf_values disk "$f" | sed -n 1p)
+	net=$(net_kind "$f")
+	old_mac=$(field "$(entries)" "$name" | cut -d '|' -f 7)
+	old_cores=$cores old_ram=$ram old_iso=$iso old_boot=$boot old_net=$net
+	old_netinst=$netinst rows=5
+	[ -z "$netinst" ] || rows=6
+	sug_iso=$(suggest_iso)
+	# -I none on an entry without the installer: say so, plainly
+	if [ "$opt_inst" = none ] && [ -z "$old_netinst" ]; then
+		nb_none="$name does not netboot: its entry has no installer, so"
+		nb_none="$nb_none it starts from its disk."
+		if [ -z "$opt_cores$opt_ram$opt_iso$opt_boot$opt_net" ]; then
+			say "$nb_none"
+			return 0
+		fi
+	fi
+
+	# The options, then the review
+	[ -z "$opt_inst" ] || netinst=
+	[ -z "$opt_cores" ] || q_cores
+	[ -z "$opt_ram" ] || q_ram
+	[ -z "$opt_iso" ] || qc_iso
+	[ -z "$opt_boot" ] || qc_boot
+	[ -z "$opt_net" ] || qc_net
+	while [ -z "$yes" ]; do
+		reviewing=1
+		change_review
+		ask "Enter to go on, or a number to change it" "" is_row
+		case $answer in
+		1) q_cores ;;
+		2) q_ram ;;
+		3) qc_iso ;;
+		4) qc_boot ;;
+		5) qc_net ;;
+		6) netinst= ;;
+		*) break ;;
+		esac
+	done
+	[ -n "$yes" ] || say
+
+	[ "$cores" = "$old_cores" ] ||
+	    changes="$changes, cores $old_cores to $cores"
+	[ "$ram" = "$old_ram" ] ||
+	    changes="$changes, RAM $(size_text $old_ram) to $(size_text $ram)"
+	[ "$iso" = "$old_iso" ] ||
+	    changes="$changes, ISO image ${old_iso:-none} to ${iso:-none}"
+	[ "$boot" = "$old_boot" ] ||
+	    changes="$changes, at boot $old_boot to $boot"
+	[ "$net" = "$old_net" ] ||
+	    changes="$changes, network $old_net to $net"
+	[ "$netinst" = "$old_netinst" ] ||
+	    changes="$changes, installer netboot to none"
+	if [ -z "$changes" ]; then
+		say "Nothing to change."
+		[ -z "$nb_none" ] || say "$nb_none"
+		return 0
+	fi
+
+	if rcctl check vmd >/dev/null 2>&1; then
+		rl="
+${d}vmctl reload" url="
+  ${d}vmctl reload"
+	fi
+	ts=$(date +%Y-%m-%d-%H%M%S)
+	[ "$net" = "$old_net" ] || [ "$net" = none ] || new_mac
+	# Onto the LAN: its name must be free in dhcpd.conf
+	if [ "$net" != "$old_net" ] && [ "$net" = lan ]; then
+		netinst= hosts_free || die "$why"
+	fi
+	# The entry keeps disable until after the reload, which would start
+	# the VM at once without it
+	new=$(boot=no new_entry "$f")
+	nsteps=0
+	# A running VM keeps its old values until it starts again
+	[ -z "$running" ] || step "Stop $name" "${d}vmctl stop -w $name" \
+	    "  ${d}vmctl start $name"
+	step "Keep a copy of $f" "${d}cp -p $f $f.$ts.bak"
+	if [ "$net" != "$old_net" ] && [ "$net" = lan ] && [ -z "$lan_switch" ]
+	then
+		step "Keep a copy of $VM_CONF" \
+		    "${d}cp -p $VM_CONF $VM_CONF.$ts.bak"
+		lan_switch_step "  ${d}cp -p $VM_CONF.$ts.bak $VM_CONF$url"
+	fi
+	step "Write the entry of $name again" \
+"${d}tee $f > /dev/null <<'END'
+$new
+END" "  ${d}cp -p $f.$ts.bak $f$url"
+	step "Check $VM_CONF${rl:+, and load it}" "${d}vmd -n -f $VM_CONF$rl"
+	[ "$boot" = no ] || step "Let $name start when this machine boots" \
+	    "${d}sed -i '/^[[:space:]]*disable\$/d' $f"
+	[ "$boot" = no ] || rcctl get vmd status >/dev/null 2>&1 ||
+	    step "Let vmd start when this machine boots" \
+	    "${d}rcctl enable vmd" "  ${d}rcctl disable vmd"
+	# Off the LAN: its host goes; onto it: a host for the new MAC
+	host_note=
+	if [ "$net" != "$old_net" ] && [ "$old_net" = lan ]; then
+		host_remove_step "$old_mac"
+	elif [ "$net" != "$old_net" ] && [ "$net" = lan ] &&
+	    has_tool "$DHCPTOOL"; then
+		dhcp_add_step $name $mac auto
+	fi
+	[ -z "$running" ] || step "Start $name again" "${d}vmctl start $name"
+
+	header="# Change $name: ${changes#, }"
+	skip=$name
+	show_steps
+	go "Run these $nsteps steps now?" is_yesno no yes
+	if [ "$net" != "$old_net" ] && [ "$net" = private ]; then
+		pf_ready || pf_help
+	elif [ "$net" != "$old_net" ] && [ "$net" = lan ]; then
+		if has_tool "$DHCPTOOL"; then
+			host_address $mac
+		else
+			lan_help
+		fi
+	fi
+	[ -z "$host_note" ] || print -r -- "$host_note"
+	# Whether it netboots, in so many words. $nb_said: the caller says it.
+	if [ -n "$old_netinst" ] && [ -z "$netinst" ] && [ -z "$nb_said" ]; then
+		typeset nb="does not netboot"
+		if [ -n "$run" ]; then
+			print -r -- "$name $nb now: it starts from its disk." \
+			    "To start it: vmtool start -c $name"
+		elif [ -n "$yes" ] || ! has_tty; then
+			print -r -- "# Then $name $nb: it starts from its disk."
+		fi
+	fi
+	[ -z "$nb_none" ] || say "$nb_none"
+	return 0
+}
+
+# ---- vmtool remove
+
+remove() {
+	typeset keep= f bak ts disk state left n d="doas " gone= kept= mac
+	run= yes= no_tools= host_note=
+	while getopts hkrTy opt; do
+		case $opt in
+		h) help; exit 0 ;;
+		k) keep=1 ;;
+		r) run=1 ;;
+		T) no_tools=1 ;;
+		y) yes=1 ;;
+		*) usage >&2; exit 1 ;;
+		esac
+	done
+	shift $((OPTIND - 1))
+	[ $# = 1 ] || { usage >&2; exit 1; }
+	name=$1
+	can_read_conf
+	[ "$(id -u)" = 0 ] && d=
+	# vmctl reload needs vmd
+	rl= url=
+	if rcctl check vmd >/dev/null 2>&1; then
+		rl="
+${d}vmctl reload" url="
+  ${d}vmctl reload"
+	fi
+	f=$VMS_DIR/$name.conf
+	vm_known "$name" || die "$VM_CONF has no VM $name"
+	if ! owned "$name"; then
+		inline_block "$name" >/dev/null && die "$name is in" \
+		    "$VM_CONF itself. To give it a file of its own:" \
+		    "vmtool adopt $name"
+		die "vmtool did not make $name, so it leaves it alone"
+	fi
+	trap 'exit 1' HUP INT TERM
+	state=$(field "$(vmd_says)" "$name" | cut -d '|' -f 5)
+	ts=$(date +%Y-%m-%d-%H%M%S)
+	bak=$VM_CONF.$ts.bak
+	nsteps=0
+
+	case $state in
+	'' | stopped) ;;
+	*) step "Stop $name" "${d}vmctl stop -w $name" \
+	    "  ${d}vmctl start $name" ;;
+	esac
+	step "Keep a copy of $VM_CONF" "${d}cp -p $VM_CONF $bak"
+	step "Take $name out of $VM_CONF" \
+	    "${d}sed -i '\\,^include \"$f\"\$,d' $VM_CONF" \
+	    "  ${d}cp -p $bak $VM_CONF$url"
+	step "Check $VM_CONF${rl:+, and load it}" "${d}vmd -n -f $VM_CONF$rl"
+	step "Keep its entry as $f.$ts.bak" "${d}mv $f $f.$ts.bak" \
+	    "  ${d}mv $f.$ts.bak $f"
+	# A VM on the LAN: its host in dhcpd.conf, DNS and netboot
+	if [ "$(net_kind "$f")" = lan ]; then
+		mac=$(field "$(entries)" "$name" | cut -d '|' -f 7)
+		host_remove_step "$mac"
+	fi
+	# A disk that another VM also has stays
+	for disk in $(conf_values disk "$f"); do
+		n=$(conf_values disk | grep -Fxc -- "$disk")
+		if [ -n "$keep" ] || [ "$n" -gt 1 ]; then
+			[ ! -e "$disk" ] || kept="$kept $disk"
+		elif [ -e "$disk" ]; then
+			step "Delete its disk, $(disk_sizes "$disk" |
+			    cut -d '|' -f 2) used" "${d}rm $disk"
+			gone=1
+		fi
+	done
+
+	header="# Remove $name${gone:+, and delete its disk}"
+	skip=$name
+	show_steps
+	if [ -n "$gone" ]; then
+		go "Type $name to remove it, and delete its disk" is_confirm \
+		    "" "$name"
+	else
+		go "Run these $nsteps steps now?" is_yesno no yes
+	fi
+
+	for disk in $kept; do
+		print -r -- "# The disk stays: $disk"
+	done
+	[ -z "$host_note" ] || print -r -- "$host_note"
+	left=$(conf_values vm | grep -Fvxc -- "$name")
+	if [ "$left" = 0 ]; then
+		print -r -- "# No VM is left. To turn vmd off:
+#   ${d}rcctl stop vmd
+#   ${d}rcctl disable vmd"
+		pf_ready && print -r -- "# The rules for the VMs in" \
+		    "$PF_CONF are no longer needed."
+	fi
+	return 0
+}
+
+# ---- vmtool adopt
+
+adopt() {
+	typeset f bak text d="doas " vmsdir=
+	run= yes=
+	while getopts hry opt; do
+		case $opt in
+		h) help; exit 0 ;;
+		r) run=1 ;;
+		y) yes=1 ;;
+		*) usage >&2; exit 1 ;;
+		esac
+	done
+	shift $((OPTIND - 1))
+	[ $# = 1 ] || { usage >&2; exit 1; }
+	name=$1
+	can_read_conf
+	[ "$(id -u)" = 0 ] && d=
+	# vmctl reload needs vmd
+	rl= url=
+	if rcctl check vmd >/dev/null 2>&1; then
+		rl="
+${d}vmctl reload" url="
+  ${d}vmctl reload"
+	fi
+	f=$VMS_DIR/$name.conf
+	vm_known "$name" || die "$VM_CONF has no VM $name"
+	! owned "$name" || die "$name has a file of its own already: $f"
+	text=$(inline_block "$name") || die "vmtool cannot read the entry" \
+	    "of $name in $VM_CONF in full, so it leaves it alone"
+	[ ! -e "$f" ] || die "$f is there already"
+	trap 'exit 1' HUP INT TERM
+	bak=$VM_CONF.$(date +%Y-%m-%d-%H%M%S).bak
+	nsteps=0
+
+	step "Keep a copy of $VM_CONF" "${d}cp -p $VM_CONF $bak"
+	[ -d "$VMS_DIR" ] || vmsdir="${d}mkdir -p $VMS_DIR
+"
+	step "Put the entry of $name in $f" \
+"$vmsdir${d}tee $f > /dev/null <<'END'
+# Made by vmtool(8) from $VM_CONF. vmtool remove $name removes it.
+$text
+END" "  ${d}rm $f"
+	step "Put an include line in its place in $VM_CONF" \
+"${d}sed -i '/^vm \"$name\" {\$/,/^}\$/c\\
+include \"$f\"
+' $VM_CONF" "  ${d}cp -p $bak $VM_CONF$url"
+	step "Check $VM_CONF${rl:+, and load it}" "${d}vmd -n -f $VM_CONF$rl"
+
+	header="# Adopt $name: its entry goes into a file of its own"
+	show_steps
+	go "Run these $nsteps steps now?" is_yesno no yes
+	print -r -- "# vmtool remove $name can then remove it."
+}
+
+# ---- Start: the command first
+
+case ${1-} in
+create)	shift
+	create "$@" ;;
+change)	shift
+	change "$@" ;;
+remove)	shift
+	remove "$@" ;;
+adopt)	shift
+	adopt "$@" ;;
+start)	shift
+	start_vm "$@" ;;
+stop)	shift
+	stop_vm "$@" ;;
+console) shift
+	console_vm "$@" ;;
+list)	shift
+	case ${1-} in
+	-h) help; exit 0 ;;
+	?*) usage >&2; exit 1 ;;
+	esac
+	list_vms || print "No VMs yet."
+	exit 0 ;;
+'')	home ;;
+-h)	help ;;
+-V)	print "vmtool $VERSION" ;;
+-*)	die "options come after a command, such as: vmtool create $*" ;;
+*)	print -ru2 -- "vmtool: no command \"$1\""
+	usage >&2
+	exit 1 ;;
+esac

@@ -1,0 +1,46 @@
+#!/bin/ksh
+#
+# Copyright (c) 2026 p4rol
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+# Stands in for dhcptool in tests/test_vmtool.sh. add writes a host on one
+# line to the file of -f, with the address of -i or 192.168.10.77; remove
+# takes out the host of a MAC; export hosts prints "ADDRESS<tab>NAME". It
+# never changes /etc/dhcpd.conf. The command whose first two words are
+# $FAIL fails, as in doas.
+[ "dhcptool ${1-}" != "${FAIL-}" ] || exit 1
+cmd=${1-}
+shift
+f=/etc/dhcpd.conf n= m= i=192.168.10.77
+while getopts f:i:m:n:y o; do
+	case $o in
+	f) f=$OPTARG ;;
+	i) i=$OPTARG ;;
+	m) m=$OPTARG ;;
+	n) n=$OPTARG ;;
+	esac
+done
+shift $((OPTIND - 1))
+[ "$f" != /etc/dhcpd.conf ] || exit 1
+case $cmd in
+add)
+	print "host $n { hardware ethernet $m; fixed-address $i; }" >>"$f" ;;
+remove)
+	grep -iv -- " $1;" "$f" >"$f.new"
+	mv "$f.new" "$f" ;;
+export)
+	sed -n 's/^host \([^ ]*\) {.*fixed-address \([^;]*\);.*/\2	\1/p' \
+	    "$f" ;;
+*) exit 1 ;;
+esac
