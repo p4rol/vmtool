@@ -573,10 +573,15 @@ the file before each change;
 never deletes these
 .It Pa /etc/dhcpd.conf
 the addresses of the VMs on the LAN
-.It Pa /cache/netboot/serve/tftp/openbsd
+.It Pa /var/netboot/serve/tftp/openbsd
 the
 .Ox
-versions that netboot serves
+versions that netboot serves.
+When NB_ROOT in netboot's
+.Pa /etc/netboot/netboot.conf
+names another folder,
+.Nm
+looks there.
 .It Pa /etc/vmtool.conf
 the settings
 .It Pa /usr/local/share/examples/vmtool/vmtool.conf

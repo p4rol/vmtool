@@ -1,5 +1,15 @@
 # Changes
 
+## 0.11.0 (2026-12-25)
+
+`create -I` finds the folder of netboot 4.0.0 and later.
+
+- vmtool looks for the OpenBSD versions that netboot serves in
+  `serve/tftp/openbsd` of netboot's folder. That folder is NB_ROOT of
+  `/etc/netboot/netboot.conf`, else of netboot's defaults, else
+  `/var/netboot`. Until 0.11.0 it was always `/cache/netboot`.
+- The README links netboot's repository.
+
 ## 0.10.4 (2026-12-24)
 
 vmtool is free software under the ISC licence.

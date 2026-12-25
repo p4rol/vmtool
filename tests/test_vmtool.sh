@@ -1359,6 +1359,33 @@ out=$(cat "$f")
 hasnt "start -c -I: to the end: the entry" "boot device"
 has "start -c -I: to the end: still not at boot" "	disable"
 
+# ---- netboot's folder (0.11.0): with no VMTOOL_NETBOOT, vmtool looks in
+# serve/tftp/openbsd of NB_ROOT, as netboot reads it: the site file over the
+# defaults, else /var/netboot. Until 0.11.0 it was always /cache/netboot.
+fresh
+export VMD=enabled
+cp tests/data/ifconfig-veb "$t/w/ifconfig"
+nbroot=$t/w/nbroot
+mkdir -p "$nbroot/serve/tftp/openbsd/8.0" "$t/w/nbdef/serve/tftp/openbsd/7.9"
+: >"$nbroot/serve/tftp/openbsd/8.0/bsd.rd"
+: >"$t/w/nbdef/serve/tftp/openbsd/7.9/bsd.rd"
+print "NB_ROOT=$t/w/nbdef" >"$t/w/nb-defaults.conf"
+print "# the site\nNB_ROOT=\"$nbroot\"	# its own partition" >"$t/w/nb-site.conf"
+export VMTOOL_NETBOOT= VMTOOL_NB_CONFS="$t/w/nb-defaults.conf $t/w/nb-site.conf"
+run -y -n nb1 -I
+has "netboot's folder: NB_ROOT of the site file" "	boot \"$nbroot/serve/tftp/openbsd/8.0/bsd.rd\""
+VMTOOL_NB_CONFS="$t/w/nb-defaults.conf $t/w/no-site.conf"
+run -y -n nb2 -I
+has "netboot's folder: NB_ROOT of the defaults, with no site file" \
+    "	boot \"$t/w/nbdef/serve/tftp/openbsd/7.9/bsd.rd\""
+print "# no NB_ROOT" >"$t/w/nb-none.conf"
+VMTOOL_NB_CONFS="$t/w/nb-none.conf $t/w/no-site.conf"
+run -y -n nb3 -I
+is "netboot's folder: no NB_ROOT: status" $rc 1
+has "netboot's folder: else /var/netboot" "there is no bsd.rd in /var/netboot/serve/tftp/openbsd, so"
+export VMTOOL_NETBOOT=$t/w/tftp
+unset VMTOOL_NB_CONFS
+
 # ---- vmtool runs netboot, dhcptool and unboundtool (0.10.0): steps that
 # give a VM on the LAN its address and its name in DNS, and take them away.
 # tests/tools has the stand-ins; without it, the tools are not there.

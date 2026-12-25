@@ -29,7 +29,7 @@
 #
 # The manual is vmtool(8). docs/development.md says how it works.
 
-VERSION=0.10.4
+VERSION=0.11.0
 
 # The tests name other files (tests/test_vmtool.sh)
 CONF=${VMTOOL_CONF:-/etc/vmtool.conf}
@@ -41,8 +41,12 @@ RESOLV_CONF=${VMTOOL_RESOLV_CONF:-/etc/resolv.conf}
 LOGIN_CONF=${VMTOOL_LOGIN_CONF:-/etc/login.conf}
 FIRMWARE=${VMTOOL_FIRMWARE:-/etc/firmware/vmm-bios}
 DMESG=${VMTOOL_DMESG:-/var/run/dmesg.boot}
-# netboot(8) keeps a folder here for each OpenBSD version that it serves
-NETBOOT=${VMTOOL_NETBOOT:-/cache/netboot/serve/tftp/openbsd}
+# netboot(8) keeps a folder in serve/tftp/openbsd of its own folder for
+# each OpenBSD version that it serves. Empty: netboot_dir finds it
+NETBOOT=${VMTOOL_NETBOOT:-}
+# netboot's settings (netboot 4.0.0): its defaults, then the site file
+NB_DEFAULTS=/usr/local/share/netboot/netboot.conf
+NB_CONFS=${VMTOOL_NB_CONFS:-$NB_DEFAULTS /etc/netboot/netboot.conf}
 # The tools that vmtool runs for a VM on the LAN, and the unbound.conf that
 # unboundtool changes (empty: its own default)
 NETBOOT_CMD=${VMTOOL_NETBOOT_CMD:-netboot}
@@ -419,6 +423,22 @@ is_iso() {
 # ---- Or the install with netboot(8): the VM starts the bsd.rd that netboot
 # serves, with "boot device net", as if it had come from the network. The
 # installer then gets its answers from netboot.
+
+# netboot_dir: serve/tftp/openbsd in netboot's folder: NB_ROOT of the last
+# file of NB_CONFS that sets it, as netboot reads them, else /var/netboot
+netboot_dir() {
+	typeset f v r=/var/netboot
+	for f in $NB_CONFS; do
+		[ -r "$f" ] || continue
+		v=$(sed -n 's/^NB_ROOT=//p' "$f" | sed -n '$p')
+		v=${v%%#*}
+		v=${v%"${v##*[! 	]}"}
+		v=${v#[\"\']}
+		v=${v%[\"\']}
+		[ -n "$v" ] && r=$v
+	done
+	print -r -- "$r/serve/tftp/openbsd"
+}
 
 # newest_rd: the bsd.rd of the newest OpenBSD that netboot serves here
 newest_rd() {
@@ -1986,6 +2006,7 @@ create() {
 		[ -z "$opt_iso" ] || die "use -I or -i, not both"
 		[ -z "$lan_err" ] || die "$lan_err"
 		opt_net=${opt_net:-lan}
+		[ -n "$NETBOOT" ] || NETBOOT=$(netboot_dir)
 		rd=$(newest_rd)
 		[ -n "$rd" ] || die "there is no bsd.rd in $NETBOOT, so" \
 		    "netboot(8) does not serve OpenBSD here"

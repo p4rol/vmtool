@@ -74,9 +74,9 @@ web01  running   2      2 GB    20 GB   2.5 GB   no    100.64.1.3
 db01   stopped   2      4 GB    40 GB   1.9 GB   yes   -
 ```
 
-A VM on the LAN can install with netboot, if this machine serves OpenBSD with
-it. vmtool adds the VM to netboot, and starts it. The installer then asks
-nothing:
+A VM on the LAN can install with [netboot](https://github.com/p4rol/netboot),
+if this machine serves OpenBSD with it. vmtool adds the VM to netboot, and
+starts it. The installer then asks nothing:
 
 ```
 $ vmtool create -y -r -n web03 -I -u alice -k ~/.ssh/id_ed25519.pub
