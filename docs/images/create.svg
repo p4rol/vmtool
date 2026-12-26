@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="581" height="509" viewBox="0 0 581 509" role="img">
+<title>vmtool&#160;create&#160;asks&#160;what&#160;the&#160;new&#160;VM&#160;needs,&#160;then&#160;shows&#160;a&#160;review</title>
+<rect width="581" height="509" rx="8" fill="#1f2328"/>
+<circle cx="20" cy="17" r="6" fill="#ff5f56"/>
+<circle cx="40" cy="17" r="6" fill="#ffbd2e"/>
+<circle cx="60" cy="17" r="6" fill="#27c93f"/>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &quot;Liberation Mono&quot;, monospace" font-size="14" fill="#e6edf3">
+<text x="20" y="52"><tspan fill="#7ee787">$</tspan><tspan font-weight="bold">&#160;vmtool&#160;create</tspan></text>
+<text x="20" y="71">Name:&#160;web01</text>
+<text x="20" y="90">ISO&#160;image&#160;[/home/iso/install80.iso]:&#160;</text>
+<text x="20" y="109">Cores,&#160;1&#160;to&#160;4&#160;[1]:&#160;2</text>
+<text x="20" y="128">RAM&#160;in&#160;GB,&#160;11&#160;free&#160;[1]:&#160;2</text>
+<text x="20" y="147">Folder&#160;for&#160;the&#160;disk&#160;[/home/vm]:&#160;</text>
+<text x="20" y="166">Name&#160;of&#160;the&#160;disk&#160;[web01.qcow2]:&#160;</text>
+<text x="20" y="185">Size&#160;of&#160;the&#160;disk&#160;in&#160;GB,&#160;108&#160;free&#160;[20]:&#160;</text>
+<text x="20" y="204">Start&#160;it&#160;when&#160;this&#160;machine&#160;boots?&#160;[no]:&#160;</text>
+<text x="20" y="223">Network,&#160;private,&#160;lan&#160;or&#160;none&#160;[private]:&#160;</text>
+<text x="20" y="261">&#160;&#160;1&#160;&#160;Name&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;web01</text>
+<text x="20" y="280">&#160;&#160;2&#160;&#160;ISO&#160;image&#160;&#160;&#160;&#160;/home/iso/install80.iso&#160;(OpenBSD&#160;8.0)</text>
+<text x="20" y="299">&#160;&#160;3&#160;&#160;Cores&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;2</text>
+<text x="20" y="318">&#160;&#160;4&#160;&#160;RAM&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;2&#160;GB</text>
+<text x="20" y="337">&#160;&#160;5&#160;&#160;Disk&#160;folder&#160;&#160;/home/vm</text>
+<text x="20" y="356">&#160;&#160;6&#160;&#160;Disk&#160;name&#160;&#160;&#160;&#160;web01.qcow2</text>
+<text x="20" y="375">&#160;&#160;7&#160;&#160;Disk&#160;size&#160;&#160;&#160;&#160;20&#160;GB</text>
+<text x="20" y="394">&#160;&#160;8&#160;&#160;At&#160;boot&#160;&#160;&#160;&#160;&#160;&#160;no</text>
+<text x="20" y="413">&#160;&#160;9&#160;&#160;Network&#160;&#160;&#160;&#160;&#160;&#160;private,&#160;behind&#160;this&#160;machine</text>
+<text x="20" y="451">Note:&#160;the&#160;internet&#160;needs&#160;rules&#160;in&#160;pf.conf.&#160;They&#160;come&#160;at&#160;the&#160;end.</text>
+<text x="20" y="489">Enter&#160;to&#160;go&#160;on,&#160;or&#160;a&#160;number&#160;to&#160;change&#160;it:&#160;</text>
+</g>
+</svg>

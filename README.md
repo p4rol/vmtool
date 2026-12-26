@@ -7,35 +7,16 @@ commands that build it. Then it offers to run them.
 It is one script for OpenBSD's `ksh`, and needs nothing from packages. The
 manual, `vmtool(8)`, gives every option and rule.
 
+`vmtool` alone lists the VMs, and gives the next commands:
+
+![vmtool alone lists three VMs: their state, cores, RAM, disks and addresses](docs/images/home.svg)
+
 ## Example
 
 `vmtool create` builds a VM. Each question has a suggestion, and Enter takes
 it:
 
-```
-$ vmtool create
-Name: web01
-ISO image [/home/iso/install80.iso]:
-Cores, 1 to 4 [1]: 2
-RAM in GB, 11 free [1]: 2
-Folder for the disk [/home/vm]:
-Name of the disk [web01.qcow2]:
-Size of the disk in GB, 108 free [20]:
-Start it when this machine boots? [no]:
-Network, private or none [private]:
-
-  1  Name         web01
-  2  ISO image    /home/iso/install80.iso (OpenBSD 8.0)
-  3  Cores        2
-  4  RAM          2 GB
-  5  Disk folder  /home/vm
-  6  Disk name    web01.qcow2
-  7  Disk size    20 GB
-  8  At boot      no
-  9  Network      private, behind this machine
-
-Enter to go on, or a number to change it:
-```
+![vmtool create asks for a new VM's values, then shows a review of them](docs/images/create.svg)
 
 vmtool then shows the commands:
 

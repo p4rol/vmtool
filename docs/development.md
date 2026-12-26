@@ -165,6 +165,14 @@ the installer would start again each time.
 - `tests/test_licence.sh`: each script, the manual and the Makefile start
   with the notice in `LICENSE`.
 
+## Screenshots
+
+`docs/images/screenshots.sh` makes the pictures in the README. It runs
+vmtool in a `tmux` pane on the made-up machine of the tests, with the
+programs of `tests/bin`, and draws the pane as SVG. Run it on OpenBSD,
+from the top directory, after a change to what `vmtool` or
+`vmtool create` shows.
+
 ## When a VM's address changes
 
 vmd gives the VM the address 100.64.ID.3, so the address changes with the
